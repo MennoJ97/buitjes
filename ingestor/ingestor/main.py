@@ -22,6 +22,7 @@ import logging
 import os
 import random
 import re
+import sys
 import tempfile
 import time
 from dataclasses import replace
@@ -49,7 +50,7 @@ from .alerts import (
 )
 from .conditions import ATTRIBUTION as CONDITIONS_ATTRIBUTION, ConditionsSource
 from .raster import MercatorResampler, StereographicResampler, TargetGrid
-from . import verify
+from . import plausibility, verify
 
 log = logging.getLogger('ingestor')
 
@@ -206,8 +207,21 @@ def published_steps(valid_times, reference_time: int, config: Config) -> set[int
 
 
 def build_forecast(path: str, config: Config, conditions=None, alert_runner=None):
-    """Decode one forecast cycle into frames. Returns (frames, meta, grid)."""
+    """Decode one forecast cycle into frames. Returns (frames, meta, grid).
+
+    Weighs the first step against the radar before anything is written, and
+    raises :class:`~ingestor.plausibility.ImplausibleCycle` instead of building
+    a cycle whose units have gone wrong; run_once treats that like any cycle it
+    cannot read. Here and not in build_from_source: the stand-in reaches that
+    too, and its radar half *is* the radar.
+    """
     with BlendFile(path) as source:
+        log.info('forecast %s: reading %s', source.reference_time, source.reading)
+        plausibility.check_first_step(
+            source,
+            MercatorResampler(source.lat, source.lon, config.crop_bounds,
+                              config.output_height),
+            config)
         return build_from_source(source, config, conditions, alert_runner)
 
 
@@ -929,6 +943,12 @@ def publish(config: Config, grid: TargetGrid, meta: dict, frames: list) -> None:
     write_atomic(config.frame_dir, MANIFEST_NAME, json.dumps(manifest).encode())
 
 
+def _one_line(error, limit: int = 200) -> str:
+    """An exception as one short line, for a phone notification."""
+    text = f'{type(error).__name__}: {error}'.replace('\n', ' ')
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
 class State:
     def __init__(self):
         self.started_at: float = time.time()
@@ -947,6 +967,7 @@ class State:
         # The newest primary file, when it downloaded but could not be built.
         # Proof of an outage rather than a cold start; see primary_is_stale.
         self.primary_unreadable: str | None = None
+        self.primary_problem: str | None = None  # why, in one line, for the alert
 
 
 def seconds_until_next_publication(config: Config, state: State, now: float) -> float:
@@ -1090,13 +1111,16 @@ def refresh_fallback(client: KnmiClient, config: Config, state: State,
     if not state.fallback_active:
         quiet = (int(time.time() - state.primary_reference)
                  if state.primary_reference else None)
-        log.warning('primary quiet for %s; falling back to %s',
+        log.warning('primary %s for %s; falling back to %s',
+                    'unreadable' if state.primary_unreadable else 'quiet',
                     f'{quiet}s' if quiet else 'longer than the threshold',
                     meta['dataset'])
         # After the log and before the state flips, so the message is sent
         # exactly once per outage whatever the delivery does.
         if watch:
-            watch.engaged(time.time(), meta['dataset'], quiet)
+            watch.engaged(time.time(), meta['dataset'], quiet,
+                          unreadable=state.primary_unreadable,
+                          problem=state.primary_problem)
     state.last_fallback_run = run_id
     state.fallback_active = True
     state.forecast_frames, state.meta, state.grid = frames, meta, grid
@@ -1207,11 +1231,13 @@ def run_once(client: KnmiClient, config: Config, state: State, conditions=None,
                               'primary as missing until a readable one arrives', filename)
                 state.last_forecast_file = filename
                 state.primary_unreadable = filename
+                state.primary_problem = _one_line(sys.exc_info()[1])
 
     if built is not None:
         frames, meta, grid = built
         state.last_forecast_file = filename
         state.primary_unreadable = None
+        state.primary_problem = None
         state.forecast_frames, state.meta, state.grid = frames, meta, grid
         reconcile_grid(config, grid, primary=True)
         # The transition the stall watch counts from, and deliberately down

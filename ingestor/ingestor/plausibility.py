@@ -1,0 +1,115 @@
+"""Checking a forecast cycle against the radar before any of it is published.
+
+KNMI changes this pilot product without notice, and twice in two days (7 and 8
+December 2026) the change was in what the numbers *mean*. A renamed variable
+fails loudly; a unit that is off by 12x does not - every frame decodes, every
+step looks like weather, and the page shows a downpour in drizzle. Metadata did
+not help either: the 2026-12-08 files describe 5-minute sums and hold rates.
+
+So the first step of every primary cycle is weighed against the radar before a
+frame is written. Five minutes in, a nowcast is still mostly the radar picture
+moved a few kilometres, so the rain *over the pixels the radar measured* should
+add up to about what the radar saw. Normal bias at short leads runs roughly
+0.7-2 (the accuracy page's light-rain spread); a factor that crept in through
+the units sits at 12 or 1/12. The bound between them is wide on purpose: this is
+a tripwire for broken decoding, not a skill score, and a refused cycle costs the
+ensemble for one cycle while a wrong one goes straight onto the map.
+
+The ensemble *mean* is compared, not the probability-matched mean the map
+shows: the mean is the one reduction that conserves the members' water, so a
+ratio of sums means what it says.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+
+import numpy as np
+
+from .encode import DRY_THRESHOLD_MM_H, decode_frame
+
+log = logging.getLogger('ingestor.plausibility')
+
+#: Outside [1 / MAX_RATIO, MAX_RATIO] the cycle is refused.
+MAX_RATIO = 4.0
+
+#: Below this many measured pixels at >= WET_MM_H on the output grid, a ratio
+#: of sums is noise (a few showers moving by a pixel); only gross nonsense is
+#: still caught then, by DRY_RADAR_LIMIT_MM_H.
+MIN_WET_PIXELS = 2000
+WET_MM_H = 0.1
+
+#: With the radar (nearly) dry, the forecast's mean over the measured pixels may
+#: not exceed this. Rain starts within five minutes, but not across the country.
+DRY_RADAR_LIMIT_MM_H = 0.3
+
+#: How far back from the reference time a radar frame may be to compare with.
+#: The cycle normally lands a few minutes after its reference time, so the radar
+#: for that time is on disk already; after a restart or a radar gap it may not be.
+MAX_RADAR_AGE_S = 900
+
+
+class ImplausibleCycle(ValueError):
+    """A cycle that decoded but disagrees with the radar beyond any weather."""
+
+
+def radar_frame(config, reference_time: int):
+    """The observed frame to compare with: newest within MAX_RADAR_AGE_S."""
+    from .main import observed_frame_name  # late: main imports this module
+
+    for valid_time in range(reference_time + 300, reference_time - MAX_RADAR_AGE_S - 1, -300):
+        path = os.path.join(config.frame_dir, observed_frame_name(valid_time))
+        if os.path.exists(path):
+            return valid_time, path
+    return None
+
+
+def check_first_step(source, resampler, config) -> float | None:
+    """Raise :class:`ImplausibleCycle` if step one cannot be this weather.
+
+    Returns the forecast/radar ratio when there was enough rain to judge one,
+    else None (no radar frame, a changed grid, or a dry radar that passed).
+    """
+    found = radar_frame(config, source.reference_time)
+    if found is None:
+        log.info('plausibility: no radar frame within %d min of %s; not checked',
+                 MAX_RADAR_AGE_S // 60, source.reference_time)
+        return None
+    radar_time, path = found
+    with open(path, 'rb') as handle:
+        observed, measured = decode_frame(handle.read(), config.max_precip)
+    if observed.shape != (resampler.height, resampler.width):
+        log.info('plausibility: radar frame is %dx%d, the forecast grid %dx%d; not checked',
+                 observed.shape[1], observed.shape[0], resampler.width, resampler.height)
+        return None
+
+    mean = resampler.crop(source.members(0)).mean(axis=0)
+    forecast = np.asarray(resampler(mean), dtype=np.float64)
+    # Treated as the frame encoder treats it, so both sides drop the same
+    # sub-visible drizzle and clip at the same ceiling.
+    forecast = np.where(forecast >= DRY_THRESHOLD_MM_H,
+                        np.minimum(forecast, config.max_precip), 0.0)
+
+    seen = measured & np.isfinite(forecast)
+    wet_pixels = int(np.count_nonzero(observed[seen] >= WET_MM_H))
+    lead = (source.valid_times[0] - radar_time) // 60
+
+    if wet_pixels < MIN_WET_PIXELS:
+        forecast_mean = float(forecast[seen].mean()) if seen.any() else 0.0
+        if forecast_mean > DRY_RADAR_LIMIT_MM_H:
+            raise ImplausibleCycle(
+                f'radar check: the radar is dry ({wet_pixels} wet pixels) but the first '
+                f'step averages {forecast_mean:.2f} mm/h over the measured area')
+        log.info('plausibility: radar too dry to weigh (%d wet pixels); first step '
+                 'averages %.3f mm/h, passed', wet_pixels, forecast_mean)
+        return None
+
+    ratio = float(forecast[seen].sum() / observed[seen].sum())
+    log.info('plausibility: first step holds %.2fx the rain the radar saw %d min '
+             'earlier (%d wet pixels)', ratio, lead, wet_pixels)
+    if not 1 / MAX_RATIO <= ratio <= MAX_RATIO:
+        raise ImplausibleCycle(
+            f'radar check: the first step holds {ratio:.2f}x the rain the radar saw '
+            f'(limit {1 / MAX_RATIO:g}-{MAX_RATIO:g}x) - most likely a unit change')
+    return ratio

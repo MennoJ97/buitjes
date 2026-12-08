@@ -7,7 +7,9 @@ Run inside the ingestor image, which has no pytest:
 Until December 2026 each cycle held ``precip_intensity``, a rate in mm/h. On
 2026-12-07 KNMI replaced it with ``precip_accum``: the depth (kg m-2, i.e. mm)
 that falls during each 5-minute step, packed as uint16 with a 0.01 scale. Every
-cycle after that raised a KeyError and the page lost its forecast.
+cycle after that raised a KeyError and the page lost its forecast. On 2026-12-08
+the file moved to CF-1.12: lat/lon became latitude/longitude and a time_bounds
+variable now states the interval each value is summed over.
 
 The files here are written with h5py the way KNMI lays them out (packed
 integers, a fill value, a ``seconds since`` time axis), so what is under test is
@@ -41,11 +43,16 @@ UNITS = b'seconds since 2026-12-08 07:20:00'
 REF = 1796714400  # 2026-12-08 07:20:00 UTC
 
 
-def write(path, name, packed, scale, units, offsets=(300, 600, 900)):
+def write(path, name, packed, scale, units, offsets=(300, 600, 900),
+          coords=('lat', 'lon'), bounds=None, conventions=None):
     """One cycle: 2 members, len(offsets) steps, a 3x4 grid."""
     with h5py.File(path, 'w') as f:
-        f['lat'] = np.array([50.0, 51.0, 52.0])
-        f['lon'] = np.array([3.0, 4.0, 5.0, 6.0])
+        if conventions is not None:
+            f.attrs['Conventions'] = conventions
+        f[coords[0]] = np.array([50.0, 51.0, 52.0])
+        f[coords[1]] = np.array([3.0, 4.0, 5.0, 6.0])
+        if bounds is not None:
+            f['time_bounds'] = np.asarray(bounds, dtype=np.int64)
         f['time'] = np.array(offsets, dtype=np.int64)
         f['time'].attrs['units'] = UNITS
         v = f.create_dataset(name, data=np.asarray(packed, dtype=np.uint16))
@@ -82,6 +89,63 @@ with tempfile.TemporaryDirectory() as scratch:
               and source.valid_times == [REF + 300, REF + 600, REF + 900],
               source.valid_times)
         check('and the member count', source.member_count == 2)
+
+    print('the CF-1.12 layout of 2026-12-08: latitude/longitude and time_bounds')
+
+    path = os.path.join(scratch, 'cf112.nc')
+    write(path, 'precip_accum', packed_cycle(), 0.01, b'kg m-2',
+          coords=('latitude', 'longitude'),
+          bounds=[[0, 300], [300, 600], [600, 900]], conventions=b'CF-1.12')
+    with BlendFile(path) as source:
+        rain = source.members(0)
+        check('the renamed coordinates are read',
+              list(source.lat) == [50.0, 51.0, 52.0] and len(source.lon) == 4)
+        # The metadata says 5-minute sums; the values are rates (bias 9.5 read
+        # as sums on 2026-12-08). Taken at face value, not multiplied by 12.
+        check('CF-1.12 precip_accum is read as the rate its values are',
+              np.isclose(rain[0, 1, 2], 0.10) and np.isclose(rain[1, 1, 2], 0.25),
+              rain[:, 1, 2])
+        check('and says so, for the log', 'CF-1.12' in source.reading, source.reading)
+
+    # Only that layout. The same variable under the CF-1.7 header of
+    # 2026-12-07 still holds 5-minute sums.
+    path = os.path.join(scratch, 'cf17.nc')
+    write(path, 'precip_accum', packed_cycle(), 0.01, b'kg m-2',
+          coords=('latitude', 'longitude'),
+          bounds=[[0, 300], [300, 600], [600, 900]], conventions=b'CF-1.7')
+    with BlendFile(path) as source:
+        check('any other layout of precip_accum is still read as sums',
+              np.isclose(source.members(0)[0, 1, 2], 1.2), source.members(0)[:, 1, 2])
+
+    # time_bounds is KNMI saying the interval outright, so it wins over the
+    # spacing of the axis: here the steps are 5 minutes apart but each one is
+    # a 10-minute sum, and reading the spacing would double every rate.
+    path = os.path.join(scratch, 'bounds.nc')
+    write(path, 'precip_accum', packed_cycle(), 0.01, b'kg m-2',
+          bounds=[[-300, 300], [0, 600], [300, 900]])
+    with BlendFile(path) as source:
+        check('the interval comes from time_bounds when the file has it',
+              np.isclose(source.members(0)[0, 1, 2], 0.6), source.members(0)[:, 1, 2])
+
+    path = os.path.join(scratch, 'badbounds.nc')
+    write(path, 'precip_accum', packed_cycle(), 0.01, b'kg m-2',
+          bounds=[[0, 300], [300, 900], [900, 1200]])
+    try:
+        BlendFile(path)
+        refused = False
+    except ValueError:
+        refused = True
+    check('uneven time_bounds are refused too', refused)
+
+    path = os.path.join(scratch, 'nocoords.nc')
+    write(path, 'precip_accum', packed_cycle(), 0.01, b'kg m-2', coords=('y', 'x'))
+    try:
+        BlendFile(path)
+        message = None
+    except KeyError as exc:
+        message = str(exc)
+    check('a third coordinate name is refused, naming what the file holds',
+          message is not None and "'y'" in message, message)
 
     print('the old layout: precip_intensity, already mm/h')
 

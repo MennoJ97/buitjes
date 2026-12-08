@@ -329,8 +329,8 @@ class FakeWatch:
     def __init__(self):
         self.calls = []
 
-    def engaged(self, now, dataset, quiet):
-        self.calls.append(('engaged', dataset, quiet))
+    def engaged(self, now, dataset, quiet, unreadable=None, problem=None):
+        self.calls.append(('engaged', dataset, quiet, unreadable))
 
     def restored(self, now, dataset):
         self.calls.append(('restored', dataset))
@@ -568,14 +568,22 @@ with tempfile.TemporaryDirectory() as frame_dir:
     st = state(last_forecast_file='cycle_a.nc', primary_reference=int(now) - 3600,
                grid=GRID, meta={'reference_time': int(now) - 3600})
     stall = FakeStall()
+    fw = FakeWatch()
     result = run(FakeClient(primary='cycle_b.nc'), cfg, st, stall=stall,
-                 fallback=BUILT, primary_error=UNREADABLE)
+                 fallback=BUILT, primary_error=UNREADABLE, watch=fw)
     check('an unreadable cycle does not stop the stand-in taking over',
           st.fallback_active is True and st.grid is OTHER_GRID
           and st.last_fallback_run == 'radarA+modelA')
     check('nor the radar top-up after it', result.observed == [True])
     check('and the primary clock stays on the last cycle that was readable',
           st.primary_reference == int(now) - 3600)
+    # 2026-12-08: the alert said "quiet for 31 min" while KNMI published every
+    # five minutes. The handover has to say which outage it is.
+    check('the handover names the unreadable file, not just a quiet time',
+          len(fw.calls) == 1 and fw.calls[0][3] == 'cycle_b.nc', fw.calls)
+    check('and keeps why, in one line, for the alert',
+          st.primary_problem.startswith('KeyError:') and '\n' not in st.primary_problem,
+          st.primary_problem)
 
     # The next pass must not download and fail on the same file again.
     downloads = []

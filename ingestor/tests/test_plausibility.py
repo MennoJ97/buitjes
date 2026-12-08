@@ -1,0 +1,169 @@
+"""Tests for weighing a forecast cycle's first step against the radar.
+
+Run inside the ingestor image, which has no pytest:
+
+    docker compose run --rm --entrypoint python ingestor -m tests.test_plausibility
+
+On 2026-12-08 KNMI's CF-1.12 files labelled rates as 5-minute sums, and read
+by the label the first cycle published 9.5x the radar's rain. These pin the
+tripwire that stops a cycle like that before a frame is written: it has to
+catch 12x either way, leave ordinary forecast error alone, and say nothing it
+cannot back with radar.
+
+The radar side is a real encoded frame on disk, and the forecast side goes
+through a real MercatorResampler, so the decoding and the grid arithmetic under
+test are the ones that run.
+"""
+
+import os
+import sys
+import tempfile
+from types import SimpleNamespace
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+from ingestor import plausibility as p  # noqa: E402
+from ingestor.encode import encode_frame  # noqa: E402
+from ingestor.main import observed_frame_name  # noqa: E402
+from ingestor.raster import MercatorResampler  # noqa: E402
+
+failures = []
+
+
+def check(name, condition, detail=''):
+    if condition:
+        print(f'  ok   {name}')
+    else:
+        print(f'  FAIL {name} {detail}')
+        failures.append(name)
+
+
+REF = 1_796_760_000
+LAT = np.round(np.arange(50.0, 53.0001, 0.05), 4)   # 61 rows
+LON = np.round(np.arange(3.0, 7.0001, 0.05), 4)     # 81 columns
+RESAMPLER = MercatorResampler(LAT, LON)
+
+#: Rain over the western 60% of the domain, 1 mm/h: about 3000 wet pixels,
+#: comfortably past MIN_WET_PIXELS on this small grid.
+TRUTH = np.zeros((len(LAT), len(LON)), dtype=np.float32)
+TRUTH[:, : int(len(LON) * 0.6)] = 1.0
+
+
+class FakeSource:
+    """Just enough of BlendFile: a regular grid and a stack of members."""
+
+    def __init__(self, field, members=4):
+        self.lat, self.lon = LAT, LON
+        self.reference_time = REF
+        self.valid_times = [REF + 300, REF + 600]
+        self._stack = np.repeat(np.asarray(field, dtype=np.float32)[None], members, axis=0)
+
+    def members(self, index):
+        return self._stack
+
+
+def radar(frame_dir, field=TRUTH, valid_time=REF, measured=None):
+    """Write an observed frame the way fetch_observed does."""
+    values = RESAMPLER(RESAMPLER.crop(field))
+    with open(os.path.join(frame_dir, observed_frame_name(valid_time)), 'wb') as handle:
+        handle.write(encode_frame(values, 100.0, measured))
+
+
+def verdict(frame_dir, field):
+    config = SimpleNamespace(frame_dir=frame_dir, max_precip=100.0)
+    try:
+        return p.check_first_step(FakeSource(field), RESAMPLER, config), None
+    except p.ImplausibleCycle as error:
+        return None, str(error)
+
+
+print('weighing the first step against the radar')
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    radar(frame_dir)
+
+    ratio, error = verdict(frame_dir, TRUTH)
+    check('a forecast that matches the radar passes, at about 1x',
+          error is None and ratio is not None and abs(ratio - 1) < 0.05, (ratio, error))
+
+    ratio, error = verdict(frame_dir, TRUTH * 2.5)
+    check('ordinary over-forecasting passes - this is a tripwire, not a score',
+          error is None and abs(ratio - 2.5) < 0.1, (ratio, error))
+
+    ratio, error = verdict(frame_dir, TRUTH * 0.4)
+    check('and so does ordinary under-forecasting', error is None, (ratio, error))
+
+    # The two ways the units can go wrong, which is the point of all this.
+    ratio, error = verdict(frame_dir, TRUTH * 12)
+    check('rates read as 5-minute sums (12x) are refused',
+          error is not None and '12.0' in error, (ratio, error))
+
+    ratio, error = verdict(frame_dir, TRUTH / 12)
+    check('sums read as rates (1/12) are refused too',
+          error is not None and '0.08' in error, (ratio, error))
+
+    # Rain the radar never looked at is not evidence either way: here the
+    # forecast is drenched outside the radar's view and right inside it.
+    blind = np.ones((RESAMPLER.height, RESAMPLER.width), dtype=bool)
+    blind[:, int(RESAMPLER.width * 0.6):] = False
+    radar(frame_dir, measured=blind)
+    outside = TRUTH.copy()
+    outside[:, int(len(LON) * 0.6):] = 30.0
+    ratio, error = verdict(frame_dir, outside)
+    check('pixels the radar did not measure are left out of the sums',
+          error is None and abs(ratio - 1) < 0.05, (ratio, error))
+
+
+print('saying nothing it cannot back')
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    ratio, error = verdict(frame_dir, TRUTH * 12)
+    check('with no radar frame on disk the cycle is not judged',
+          ratio is None and error is None, (ratio, error))
+
+    radar(frame_dir, valid_time=REF - 1200)
+    ratio, error = verdict(frame_dir, TRUTH * 12)
+    check('nor against a radar frame older than the limit',
+          ratio is None and error is None, (ratio, error))
+
+    radar(frame_dir, valid_time=REF - 600)
+    ratio, error = verdict(frame_dir, TRUTH * 12)
+    check('but a frame a few minutes old is close enough to catch 12x',
+          error is not None, (ratio, error))
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    # A grid change (a different crop since the radar frame was written)
+    # leaves nothing pixel-for-pixel to compare.
+    other = MercatorResampler(LAT, LON, out_height=40)
+    with open(os.path.join(frame_dir, observed_frame_name(REF)), 'wb') as handle:
+        handle.write(encode_frame(other(other.crop(TRUTH)), 100.0))
+    ratio, error = verdict(frame_dir, TRUTH * 12)
+    check('a radar frame on another grid is not compared',
+          ratio is None and error is None, (ratio, error))
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    dry = np.zeros_like(TRUTH)
+    radar(frame_dir, field=dry)
+
+    ratio, error = verdict(frame_dir, dry)
+    check('a dry radar and a dry forecast pass without a ratio',
+          ratio is None and error is None, (ratio, error))
+
+    shower = dry.copy()
+    shower[10:14, 10:14] = 3.0
+    ratio, error = verdict(frame_dir, shower)
+    check('a dry radar with one new shower forecast still passes',
+          ratio is None and error is None, (ratio, error))
+
+    ratio, error = verdict(frame_dir, np.full_like(TRUTH, 2.0))
+    check('a dry radar with rain everywhere at +5 min is refused',
+          error is not None and 'dry' in error, (ratio, error))
+
+
+print()
+if failures:
+    print(f'{len(failures)} check(s) failed: {", ".join(failures)}')
+    sys.exit(1)
+print('all plausibility tests passed')

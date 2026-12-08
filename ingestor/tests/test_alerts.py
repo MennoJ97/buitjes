@@ -426,6 +426,19 @@ check('an unknown quiet time still reads as a sentence',
       'None' not in bare.sent[0][1] and 'stopped publishing' in bare.sent[0][1],
       bare.sent[0])
 
+# KNMI publishing files the ingestor cannot read is not KNMI being quiet, and
+# the message has to say so: on 2026-12-08 "quiet for 31 min" pointed at KNMI
+# while the fix was a format change here.
+odd = Collecting()
+FallbackWatch(odd).engaged(NOW, DATASET, 1909, unreadable='KNMI_PYSTEPS_BLEND_ENS_202612081305.nc',
+                           problem='ImplausibleCycle: radar check: the first step holds 9.52x')
+text = odd.sent[0][1]
+check('an unreadable primary is not called quiet', 'quiet' not in text, text)
+check('and names the file it could not read',
+      'KNMI_PYSTEPS_BLEND_ENS_202612081305.nc' in text and 'format change' in text, text)
+check('and still says how long since the last usable cycle', '31 min' in text, text)
+check('and why it was refused', '9.52x' in text, text)
+
 watch.cycle(NOW + 7600)
 watch.check(NOW + 7600)
 check('no second recovery, and the latch re-armed', len(sent.sent) == 2, sent.sent)

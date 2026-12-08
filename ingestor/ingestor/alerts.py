@@ -467,22 +467,40 @@ class FallbackWatch:
         return cls(Notifier(config.fallback_webhook, config.fallback_format,
                             config.fallback_auth))
 
-    def engaged(self, now: float, dataset: str, quiet_seconds: int | None) -> None:
-        """The stand-in has taken over. Speaks once per outage."""
+    def engaged(self, now: float, dataset: str, quiet_seconds: int | None,
+                unreadable: str | None = None, problem: str | None = None) -> None:
+        """The stand-in has taken over. Speaks once per outage.
+
+        ``unreadable`` is the newest primary file when KNMI *is* publishing but
+        the file could not be built. That is a different outage from silence —
+        it needs a code change here, not patience — and on 2026-12-08 the
+        "has been quiet" wording sent the reader to KNMI's status page for a
+        format change.
+        """
         if self.active:
             return
         self.active = True
         self.since = now
-        quiet = (f'The seamless ensemble has been quiet for '
-                 f'{max(1, quiet_seconds // 60)} min. '
-                 if quiet_seconds else 'The seamless ensemble has stopped publishing. ')
+        ago = f'{max(1, quiet_seconds // 60)} min' if quiet_seconds else None
+        if unreadable:
+            lead = ('KNMI is still publishing the seamless ensemble, but the ingestor '
+                    f'cannot use its files (newest: {unreadable}'
+                    + (f' - {problem}' if problem else '') + '). Most likely a format '
+                    'change; see the ingestor log. '
+                    + (f'Last usable cycle {ago} ago. ' if ago else ''))
+            until = 'the ingestor can use KNMI\'s files again'
+        else:
+            lead = (f'The seamless ensemble has been quiet for {ago}. ' if ago
+                    else 'The seamless ensemble has stopped publishing. ')
+            until = 'KNMI publishes again'
         self.notifier.deliver(
             'Forecast standing in for KNMI',
-            f'{quiet}Now on {dataset} — one deterministic run, so the '
-            f'spread band is gone until KNMI publishes again.',
+            f'{lead}Now on {dataset} — one deterministic run, so the '
+            f'spread band is gone until {until}.',
             tags='warning',
             payload={'fallback': True, 'dataset': dataset,
-                     'primary_quiet_seconds': quiet_seconds},
+                     'primary_quiet_seconds': quiet_seconds,
+                     'primary_unreadable': unreadable, 'primary_problem': problem},
         )
 
     def restored(self, now: float, dataset: str) -> None:

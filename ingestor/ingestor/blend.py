@@ -136,14 +136,44 @@ def _epoch_from_units(units) -> int:
 RATE_VARIABLE = 'precip_intensity'
 ACCUMULATION_VARIABLE = 'precip_accum'
 
+#: Coordinate names, oldest layout first. On 2026-12-08 (cycle 13:05 UTC) KNMI
+#: moved the file to CF-1.12 and renamed lat/lon to latitude/longitude; the
+#: grid itself (780x780 cell centres, ascending) did not move.
+LAT_NAMES = ('lat', 'latitude')
+LON_NAMES = ('lon', 'longitude')
 
-def step_seconds(offsets) -> int:
-    """The single interval an accumulation covers, from the time axis.
+#: Layouts whose ``precip_accum`` holds rates in mm/h whatever its metadata says.
+#: The CF-1.12 files (from the 13:05 UTC cycle of 2026-12-08) label the variable
+#: kg m-2, ``cell_methods: time: sum`` and give 300 s ``time_bounds``, but the
+#: numbers are the size of the radar's mm/h: read as 5-minute sums (x12) the
+#: first cycle scored a bias of 9.5 against the radar, where the fallback ran at
+#: 0.8-1.1 that evening. Should KNMI make the values match the labels, this is
+#: wrong by 12x the other way - which is what main's radar check is for: it
+#: refuses the cycle rather than publishing a forecast a twelfth as wet.
+RATE_DESPITE_METADATA = ('CF-1.12',)
 
-    Refuses an uneven axis rather than guessing: converting a depth to a rate
-    divides by this, and a wrong divisor scales every frame by the same wrong
-    factor without anything downstream noticing.
+
+def _first_present(file, names):
+    for name in names:
+        if name in file:
+            return file[name][:]
+    raise KeyError(f'none of {names} in the file; it holds {sorted(file.keys())}')
+
+
+def step_seconds(offsets, bounds=None) -> int:
+    """The single interval an accumulation covers.
+
+    Taken from ``time_bounds`` when the file has it (CF-1.12 layout, which says
+    so outright: each value is the sum over [t - 300 s, t]), otherwise from the
+    spacing of the time axis. Refuses anything uneven rather than guessing:
+    converting a depth to a rate divides by this, and a wrong divisor scales
+    every frame by the same wrong factor without anything downstream noticing.
     """
+    if bounds is not None:
+        widths = np.diff(np.asarray(bounds, dtype=np.int64), axis=1).ravel()
+        if widths.size == 0 or widths[0] <= 0 or np.any(widths != widths[0]):
+            raise ValueError(f'uneven time_bounds: {np.asarray(bounds)[:3].tolist()}')
+        return int(widths[0])
     steps = np.diff(np.asarray(offsets, dtype=np.int64))
     if steps.size == 0 or steps[0] <= 0 or np.any(steps != steps[0]):
         raise ValueError(f'cannot tell the accumulation interval from {list(offsets)[:6]}')
@@ -175,8 +205,8 @@ class BlendFile:
             raise KeyError(f'no {RATE_VARIABLE} or {ACCUMULATION_VARIABLE} in the file; '
                            f'it holds {sorted(self._file.keys())}')
         self._variable = variable
-        self.lat = self._file['lat'][:]
-        self.lon = self._file['lon'][:]
+        self.lat = _first_present(self._file, LAT_NAMES)
+        self.lon = _first_present(self._file, LON_NAMES)
 
         offsets = self._file['time'][:]
         self.reference_time = _epoch_from_units(self._file['time'].attrs['units'])
@@ -186,7 +216,18 @@ class BlendFile:
             units = _text(variable.attrs.get('units', b'')).strip()
             if units not in ('kg m-2', 'mm'):
                 raise ValueError(f'{ACCUMULATION_VARIABLE} in unexpected units {units!r}')
-            per_hour = 3600 / step_seconds(offsets)
+            bounds = self._file['time_bounds'][:] if 'time_bounds' in self._file else None
+            step = step_seconds(offsets, bounds)
+            conventions = _text(self._file.attrs.get('Conventions', b'')).strip()
+            if conventions in RATE_DESPITE_METADATA:
+                per_hour = 1.0
+                self.reading = (f'{ACCUMULATION_VARIABLE} as mm/h ({conventions}: the values '
+                                f'are rates although the metadata says {step} s sums)')
+            else:
+                per_hour = 3600 / step
+                self.reading = f'{ACCUMULATION_VARIABLE} x{per_hour:g} ({step} s sums)'
+        else:
+            self.reading = f'{RATE_VARIABLE} as mm/h'
 
         self._scale = float(np.ravel(variable.attrs.get('scale_factor', 1.0))[0]) * per_hour
         self._offset = float(np.ravel(variable.attrs.get('add_offset', 0.0))[0]) * per_hour
