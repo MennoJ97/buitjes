@@ -1,9 +1,11 @@
 """Reading KNMI's seamless precipitation ensemble forecast.
 
 The product is pySTEPS blending radar extrapolation with the HARMONIE-AROME
-ensemble, published every 5 minutes as one NetCDF4 file holding
-``precip_intensity`` with shape (member, time, lat, lon) - 20 members, 72 steps
-from +5 minutes to +6 hours, on a regular 1 km lat/lon grid.
+ensemble, published every 5 minutes as one NetCDF4 file holding the rain with
+shape (member, time, lat, lon) - 20 members, 72 steps from +5 minutes to +6
+hours, on a regular 1 km lat/lon grid. It used to be ``precip_intensity`` in
+mm/h; since December 2026 it is ``precip_accum``, the mm that fall during each
+5-minute step. :class:`BlendFile` reads either and always hands out mm/h.
 
 Members are reduced to a single field per timestep here. The reduction is not a
 detail: a pixel-wise median or mean of members that disagree about *where* a
@@ -128,12 +130,50 @@ def _epoch_from_units(units) -> int:
     return int(stamp.timestamp())
 
 
+#: The variable each known layout of the product keeps its rain in. Until
+#: December 2026 it was a rate; since then (first seen failing 2026-12-07) KNMI
+#: publishes the depth that fell during each step instead.
+RATE_VARIABLE = 'precip_intensity'
+ACCUMULATION_VARIABLE = 'precip_accum'
+
+
+def step_seconds(offsets) -> int:
+    """The single interval an accumulation covers, from the time axis.
+
+    Refuses an uneven axis rather than guessing: converting a depth to a rate
+    divides by this, and a wrong divisor scales every frame by the same wrong
+    factor without anything downstream noticing.
+    """
+    steps = np.diff(np.asarray(offsets, dtype=np.int64))
+    if steps.size == 0 or steps[0] <= 0 or np.any(steps != steps[0]):
+        raise ValueError(f'cannot tell the accumulation interval from {list(offsets)[:6]}')
+    return int(steps[0])
+
+
 class BlendFile:
-    """One published cycle. Use as a context manager."""
+    """One published cycle. Use as a context manager.
+
+    Whatever the file stores, everything read out of it is a rain rate in mm/h:
+    an accumulation (kg m-2, i.e. mm per step) is converted by folding
+    ``3600 / step`` into the packing scale and offset, so no array is touched.
+    """
 
     def __init__(self, path: str):
         self._file = h5py.File(path, 'r')
-        variable = self._file['precip_intensity']
+        try:
+            self._open()
+        except Exception:
+            self._file.close()
+            raise
+
+    def _open(self):
+        if RATE_VARIABLE in self._file:
+            variable, per_hour = self._file[RATE_VARIABLE], 1.0
+        elif ACCUMULATION_VARIABLE in self._file:
+            variable, per_hour = self._file[ACCUMULATION_VARIABLE], None
+        else:
+            raise KeyError(f'no {RATE_VARIABLE} or {ACCUMULATION_VARIABLE} in the file; '
+                           f'it holds {sorted(self._file.keys())}')
         self._variable = variable
         self.lat = self._file['lat'][:]
         self.lon = self._file['lon'][:]
@@ -142,8 +182,14 @@ class BlendFile:
         self.reference_time = _epoch_from_units(self._file['time'].attrs['units'])
         self.valid_times = [self.reference_time + int(o) for o in offsets]
 
-        self._scale = float(np.ravel(variable.attrs.get('scale_factor', 1.0))[0])
-        self._offset = float(np.ravel(variable.attrs.get('add_offset', 0.0))[0])
+        if per_hour is None:
+            units = _text(variable.attrs.get('units', b'')).strip()
+            if units not in ('kg m-2', 'mm'):
+                raise ValueError(f'{ACCUMULATION_VARIABLE} in unexpected units {units!r}')
+            per_hour = 3600 / step_seconds(offsets)
+
+        self._scale = float(np.ravel(variable.attrs.get('scale_factor', 1.0))[0]) * per_hour
+        self._offset = float(np.ravel(variable.attrs.get('add_offset', 0.0))[0]) * per_hour
         fill = variable.attrs.get('_FillValue')
         self._fill = None if fill is None else np.ravel(fill)[0]
         self.member_count = variable.shape[0]

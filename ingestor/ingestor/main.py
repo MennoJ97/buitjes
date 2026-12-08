@@ -944,6 +944,9 @@ class State:
         self.primary_reference: int | None = None
         self.fallback_active: bool = False
         self.last_fallback_run: str | None = None
+        # The newest primary file, when it downloaded but could not be built.
+        # Proof of an outage rather than a cold start; see primary_is_stale.
+        self.primary_unreadable: str | None = None
 
 
 def seconds_until_next_publication(config: Config, state: State, now: float) -> float:
@@ -1112,7 +1115,11 @@ def primary_is_stale(config: Config, state: State, now: float) -> bool:
         return False
     if state.primary_reference is None:
         # Never seen one. Only stand in once the process has been up long
-        # enough that this is an outage rather than a cold start.
+        # enough that this is an outage rather than a cold start — unless the
+        # newest file has already been read and could not be built, which
+        # settles that it is an outage without waiting to find out.
+        if state.primary_unreadable is not None:
+            return True
         return state.meta is None and now - state.started_at > config.fallback_after
     return now - state.primary_reference > config.fallback_after
 
@@ -1178,14 +1185,33 @@ def run_once(client: KnmiClient, config: Config, state: State, conditions=None,
         # the fallback cannot answer.
         log.warning('dataset %s has no files', config.dataset)
 
+    built = None
     if filename and filename != state.last_forecast_file:
         log.info('new forecast cycle: %s', filename)
         with tempfile.TemporaryDirectory() as scratch:
             downloaded = client.download(
                 config.dataset, config.version, filename, os.path.join(scratch, filename)
             )
-            frames, meta, grid = build_forecast(downloaded, config, conditions, alert_runner)
+            # Only the build is caught, not the download: a download that fails
+            # is worth retrying next pass, a file that downloaded and cannot be
+            # read will read the same way every time. On 2026-12-07 KNMI renamed
+            # the variable, and letting that raise out of here skipped the
+            # stand-in and the radar below it too, so the page went blank for
+            # 15 hours while re-fetching the same 28 MB once a minute.
+            try:
+                built = build_forecast(downloaded, config, conditions, alert_runner)
+            except RateLimited:
+                raise  # the loop's back-off, not a property of the file
+            except Exception:
+                log.exception('forecast cycle %s could not be read; treating the '
+                              'primary as missing until a readable one arrives', filename)
+                state.last_forecast_file = filename
+                state.primary_unreadable = filename
+
+    if built is not None:
+        frames, meta, grid = built
         state.last_forecast_file = filename
+        state.primary_unreadable = None
         state.forecast_frames, state.meta, state.grid = frames, meta, grid
         reconcile_grid(config, grid, primary=True)
         # The transition the stall watch counts from, and deliberately down

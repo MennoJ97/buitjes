@@ -337,10 +337,11 @@ class FakeWatch:
 
 
 def run(client, cfg, st, stall=None, primary_meta=None, fallback=None,
-        check_forecast=True, watch=None):
+        check_forecast=True, watch=None, primary_error=None):
     """run_once with both builders and the observed top-up stubbed out.
 
     ``fallback`` is ``(run_id, frames, meta, grid)`` or None for "unavailable".
+    ``primary_error``, when given, is raised by the primary build instead.
     """
     built_primary = ([{'t': REF}], primary_meta or {'reference_time': REF}, GRID)
     observed, builds = [], []
@@ -354,7 +355,12 @@ def run(client, cfg, st, stall=None, primary_meta=None, fallback=None,
         builds.append(True)
         return None if fallback is None else tuple(fallback[1:])
 
-    m.build_forecast = lambda *a, **k: built_primary
+    def build_primary(*a, **k):
+        if primary_error is not None:
+            raise primary_error
+        return built_primary
+
+    m.build_forecast = build_primary
     m.fallback_sources = sources
     m.build_fallback = build
     m.update_observed = lambda *a, **k: observed.append(True)
@@ -540,6 +546,87 @@ with tempfile.TemporaryDirectory() as frame_dir:
     run(FakeClient(primary=None), config(frame_dir=frame_dir, fallback_after=0), st)
     check('with the fallback disabled a withdrawn dataset simply holds',
           st.fallback_active is False and st.grid is None)
+
+
+# ------------------------------------------------ a primary that cannot be read
+
+print('standing in for a primary that arrives but cannot be read')
+
+# 2026-12-07: KNMI renamed the forecast variable. Every new cycle downloaded
+# fine and then raised in the build, and because that raise left run_once
+# early, neither the stand-in nor the radar top-up below it ever ran. The page
+# went blank for 15 hours, and the same file was fetched again once a minute.
+UNREADABLE = KeyError("object 'precip_intensity' doesn't exist")
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    cfg = config(frame_dir=frame_dir)
+    now = time.time()
+    BUILT = ('radarA+modelA', [{'t': REF}],
+             {'reference_time': int(now), 'dataset': 'radar + harmonie'}, OTHER_GRID)
+
+    # Mid-outage: the last good primary is long stale, the new file unreadable.
+    st = state(last_forecast_file='cycle_a.nc', primary_reference=int(now) - 3600,
+               grid=GRID, meta={'reference_time': int(now) - 3600})
+    stall = FakeStall()
+    result = run(FakeClient(primary='cycle_b.nc'), cfg, st, stall=stall,
+                 fallback=BUILT, primary_error=UNREADABLE)
+    check('an unreadable cycle does not stop the stand-in taking over',
+          st.fallback_active is True and st.grid is OTHER_GRID
+          and st.last_fallback_run == 'radarA+modelA')
+    check('nor the radar top-up after it', result.observed == [True])
+    check('and the primary clock stays on the last cycle that was readable',
+          st.primary_reference == int(now) - 3600)
+
+    # The next pass must not download and fail on the same file again.
+    downloads = []
+    client = FakeClient(primary='cycle_b.nc')
+    client.download = lambda *a, **k: downloads.append(a) or a[-1]
+    run(client, cfg, st, fallback=BUILT, primary_error=UNREADABLE)
+    check('the same unreadable file is not fetched again', downloads == [], downloads)
+
+    # Unreadable while the last good primary is still fresh: keep serving it.
+    st = state(last_forecast_file='cycle_a.nc', primary_reference=int(now) - 300,
+               grid=GRID, meta={'reference_time': int(now) - 300})
+    result = run(FakeClient(primary='cycle_b.nc'), cfg, st, fallback=BUILT,
+                 primary_error=UNREADABLE)
+    check('a fresh primary is kept through one unreadable cycle',
+          st.fallback_active is False and st.grid is GRID and result.builds == 0)
+    check('and the radar still tops up', result.observed == [True])
+
+    # A cold start onto an unreadable file: there is no forecast to wait for,
+    # so the cold-start grace period is not owed.
+    st = state(started_at=now - 10)
+    run(FakeClient(primary='cycle_b.nc'), cfg, st, fallback=BUILT,
+        primary_error=UNREADABLE)
+    check('a restart onto an unreadable primary stands in at once',
+          st.fallback_active is True and st.grid is OTHER_GRID)
+
+    # And when KNMI's files become readable again, the primary takes back over.
+    stall = FakeStall()
+    fw = FakeWatch()
+    run(FakeClient(primary='cycle_c.nc'), cfg, st, stall=stall, watch=fw,
+        primary_meta={'reference_time': int(now)})
+    check('a readable cycle after an unreadable one takes back over',
+          st.fallback_active is False and st.grid is GRID
+          and st.primary_unreadable is None and st.last_forecast_file == 'cycle_c.nc')
+    check('and announces it', fw.calls == [('restored', PRIMARY)], fw.calls)
+
+    # Only the build is forgiven. A download that fails is worth trying again.
+    st = state(last_forecast_file='cycle_a.nc', primary_reference=int(now) - 300,
+               grid=GRID, meta={'reference_time': int(now) - 300})
+    client = FakeClient(primary='cycle_b.nc')
+
+    def broken_download(*a, **k):
+        raise ConnectionError('reset by peer')
+
+    client.download = broken_download
+    try:
+        run(client, cfg, st, fallback=BUILT)
+        raised = False
+    except ConnectionError:
+        raised = True
+    check('a failed download still raises, so the loop retries it',
+          raised and st.last_forecast_file == 'cycle_a.nc')
 
 
 # ------------------------------------------- matching the primary's raster
