@@ -246,6 +246,18 @@ with tempfile.TemporaryDirectory() as scratch:
     check('the report lists the guard verdicts', 'refused 1 (7.28-7.28x)' in text, text)
 
 
+# ------------------------------------------------------------ cycles on :x5
+
+print('cycles that start on :x5')
+check('a cycle on :x0 is compared at +10, +20 ... +60',
+      gauges.gauge_windows(REF, 60) == [REF + 600 * i for i in range(1, 7)])
+check('a cycle on :x5 at +15, +25 ... +55, where the gauge windows end',
+      gauges.gauge_windows(REF + 300, 60) == [REF + 300 + 300 + 600 * i for i in range(1, 6)],
+      gauges.gauge_windows(REF + 300, 60))
+check('every window ends on a whole 10 minutes',
+      all(t % 600 == 0 for t in gauges.gauge_windows(REF + 300, 120)))
+
+
 # ------------------------------------------------------------ never in the way
 
 print('never costing the forecast anything')

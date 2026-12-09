@@ -63,11 +63,23 @@ VARIABLE = 'rg'
 
 #: Gauge windows are 10 minutes, ending on the file's time.
 WINDOW_SECONDS = 600
-#: Leads at which a forecast is compared, in minutes; each is the window ending
-#: there. The published map to two hours, KNMI's raw file to one: past that the
-#: question is forecast skill, which the radar scores far more densely.
-PUBLISHED_LEADS = tuple(range(10, 121, 10))
-KNMI_LEADS = tuple(range(10, 61, 10))
+#: How far ahead a forecast is compared, in minutes: the published map to two
+#: hours, KNMI's raw file to one. Past that the question is forecast skill,
+#: which the radar scores far more densely.
+PUBLISHED_MAX_LEAD = 120
+KNMI_MAX_LEAD = 60
+
+
+def gauge_windows(reference_time: int, max_lead_min: int) -> list[int]:
+    """The gauge windows (their end times) a cycle can be compared over.
+
+    Gauge windows end on whole 10 minutes; cycles come every 5, so half of them
+    start on :x5. Their windows are then 15, 25 ... minutes ahead, not 10, 20:
+    counting leads from the reference time would ask for gauges at :x5, which
+    never come.
+    """
+    first = -(-(reference_time + WINDOW_SECONDS) // WINDOW_SECONDS) * WINDOW_SECONDS
+    return list(range(first, reference_time + max_lead_min * 60 + 1, WINDOW_SECONDS))
 #: A gauge file normally lands about 5 minutes after its window closes; asking
 #: earlier only spends a request on the same newest file.
 FETCH_DELAY_SECONDS = 300
@@ -244,8 +256,7 @@ def remember_published(config, grid, reference_time: int, names) -> None:
         if not pixels:
             return  # no gauge file read yet; the stations are not known
         series = {}
-        for lead in PUBLISHED_LEADS:
-            valid = reference_time + lead * 60
+        for valid in gauge_windows(reference_time, PUBLISHED_MAX_LEAD):
             fields = []
             for step in (valid - 300, valid):
                 path = os.path.join(config.frame_dir, names.forecast(reference_time, step))
@@ -287,8 +298,7 @@ def remember_knmi(config, source, resampler) -> None:
                                         np.minimum(field, config.max_precip), 0.0)
             return cache[valid]
 
-        for lead in KNMI_LEADS:
-            valid = reference + lead * 60
+        for valid in gauge_windows(reference, KNMI_MAX_LEAD):
             if valid in index and valid - 300 in index:
                 series[valid] = sample((step_field(valid - 300) + step_field(valid)) / 2.0,
                                        pixels)
