@@ -1206,6 +1206,9 @@ def main(argv=None) -> None:
     product.add_argument('--fallback-only', dest='products', action='store_const',
                          const='fallback',
                          help='only the stand-in, to see what an outage costs')
+    parser.add_argument('--gauges', action='store_true',
+                        help='compare the radar, the map and KNMI raw with the rain gauges '
+                             'instead (see ingestor.gauges)')
     args = parser.parse_args(argv)
     if not args.dir:
         parser.error('no directory: pass --dir or set VERIFY_DIR')
@@ -1217,6 +1220,14 @@ def main(argv=None) -> None:
         if args.days is not None:
             parser.error('--month and --days do not combine')
     days = args.days if args.days is not None or args.by or args.month else 30.0
+    if args.gauges:
+        from . import gauges
+        end = int(time.time())
+        start, end = (_month_range(args.month) if args.month
+                      else (end - int((days or 30.0) * 86400), end))
+        with closing(sqlite3.connect(os.path.join(args.dir, DB_NAME))) as db:
+            gauges.report(db, start, end, sys.stdout)
+        return
     report(args.dir, days, args.products, month=args.month, by_month=bool(args.by))
 
 

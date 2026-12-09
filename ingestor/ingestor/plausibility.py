@@ -52,7 +52,15 @@ MAX_RADAR_AGE_S = 900
 
 
 class ImplausibleCycle(ValueError):
-    """A cycle that decoded but disagrees with the radar beyond any weather."""
+    """A cycle that decoded but disagrees with the radar beyond any weather.
+
+    ``ratio`` is the forecast/radar ratio that failed, or None when the cycle
+    was refused for raining on a dry radar.
+    """
+
+    def __init__(self, message: str, ratio: float | None = None):
+        super().__init__(message)
+        self.ratio = ratio
 
 
 #: A frame on disk this close to the reference time is used without asking KNMI.
@@ -156,5 +164,6 @@ def check_first_step(source, resampler, config, fetch_radar=None) -> float | Non
     if not 1 / MAX_RATIO <= ratio <= MAX_RATIO:
         raise ImplausibleCycle(
             f'radar check: the first step holds {ratio:.2f}x the rain the radar saw '
-            f'(limit {1 / MAX_RATIO:g}-{MAX_RATIO:g}x) - most likely a unit change')
+            f'(limit {1 / MAX_RATIO:g}-{MAX_RATIO:g}x) - most likely a unit change',
+            ratio=ratio)
     return ratio

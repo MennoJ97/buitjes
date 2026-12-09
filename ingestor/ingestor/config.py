@@ -74,6 +74,7 @@ class Config:
     # Health alerts (ingestor.health), sent to the fallback webhook. 0 disables.
     quality_alert: int = 1
     format_alert: int = 1
+    gauges: int = 1
 
     @classmethod
     def from_env(cls) -> 'Config':
@@ -309,4 +310,5 @@ class Config:
             quality_alert=int(os.environ.get('QUALITY_ALERT', '1')),
             # KNMI changing the forecast file's structure, readable or not.
             format_alert=int(os.environ.get('FORMAT_ALERT', '1')),
+            gauges=int(os.environ.get('GAUGES', '1')),
         )

@@ -50,7 +50,7 @@ from .alerts import (
 )
 from .conditions import ATTRIBUTION as CONDITIONS_ATTRIBUTION, ConditionsSource
 from .raster import MercatorResampler, StereographicResampler, TargetGrid
-from . import plausibility, verify
+from . import gauges, plausibility, verify
 from .health import FormatWatch, QualityWatch
 
 log = logging.getLogger('ingestor')
@@ -248,12 +248,23 @@ def build_forecast(path: str, config: Config, conditions=None, alert_runner=None
     """
     with BlendFile(path) as source:
         log.info('forecast %s: reading %s', source.reference_time, source.reading)
-        plausibility.check_first_step(
-            source,
-            MercatorResampler(source.lat, source.lon, config.crop_bounds,
-                              config.output_height),
-            config,
-            fetch_radar=radar_fetcher(client, config) if client is not None else None)
+        resampler = MercatorResampler(source.lat, source.lon, config.crop_bounds,
+                                      config.output_height)
+        try:
+            ratio = plausibility.check_first_step(
+                source, resampler, config,
+                fetch_radar=radar_fetcher(client, config) if client is not None else None)
+        except plausibility.ImplausibleCycle as error:
+            # Kept, and KNMI's first hour parked for the gauges, *because* it
+            # is refused: the guard judges by the radar, and the radar can be
+            # the one that is wrong (2026-12-09). The gauges settle it later.
+            gauges.record_guard(config, source.reference_time, 'refused',
+                                error.ratio, str(error))
+            gauges.remember_knmi(config, source, resampler)
+            raise
+        gauges.record_guard(config, source.reference_time,
+                            'unjudged' if ratio is None else 'passed', ratio)
+        gauges.remember_knmi(config, source, resampler)
         return build_from_source(source, config, conditions, alert_runner)
 
 
@@ -435,6 +446,7 @@ def build_from_source(source, config: Config, conditions=None, alert_runner=None
     # Last, once every frame of the cycle is on disk: from here on its frames
     # are held back from pruning until the radar has scored them.
     verify.record_cycle(config, source, meta, frames, extractor)
+    gauges.remember_published(config, resampler.target, source.reference_time, FRAME_NAMES)
     return frames, meta, resampler.target
 
 
@@ -1345,6 +1357,10 @@ def update_observed(client: KnmiClient, config: Config, state: State) -> None:
         verify.verify_observed(config, state.grid, forecasts,
                                existing_observed_times(config), FRAME_NAMES)
         hold = verify.pending(config, forecasts, observable_since(config, reference_time))
+        # Gauges, after the radar scoring: they compare against the same radar
+        # frames, and score the forecasts parked when their cycles were built.
+        gauges.update(client, config, state.grid, FRAME_NAMES,
+                      existing_observed_times(config))
         # At most once an hour; the accuracy page reads it.
         verify.publish_summary(config)
 

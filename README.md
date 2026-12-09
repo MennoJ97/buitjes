@@ -188,6 +188,17 @@ kept on disk until it has been scored, and a radar frame for six hours, so the
 extra disk this costs stays at about 100 MB. `python -m ingestor.verify`
 prints skill by lead time; `--by month` puts the months side by side.
 
+**Checking the radar too.** All of that trusts the radar, and in shallow winter
+showers the real-time radar can read a fraction of what falls. So the
+automatic weather stations' rain gauges (KNMI's 10-minute station data, about
+30 inside the map) are a second reference: every 10 minutes the radar, the
+published map to +2 hours, and KNMI's raw ensemble to +1 hour are compared with
+them. KNMI's file is recorded when the radar check looks at it, so a cycle the
+check *refused* is scored as well, which is how you find out whether a refusal
+was the radar's fault. `python -m ingestor.verify --gauges` prints it. Thirty
+points are a thin sample; read it over days, not cycles. `GAUGES=0` turns it
+off.
+
 ## Running it
 
 Needs Docker and a free [KNMI Open Data](https://dataplatform.knmi.nl/) API key.
