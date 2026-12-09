@@ -337,7 +337,7 @@ class FakeWatch:
 
 
 def run(client, cfg, st, stall=None, primary_meta=None, fallback=None,
-        check_forecast=True, watch=None, primary_error=None):
+        check_forecast=True, watch=None, primary_error=None, formats=None):
     """run_once with both builders and the observed top-up stubbed out.
 
     ``fallback`` is ``(run_id, frames, meta, grid)`` or None for "unavailable".
@@ -366,7 +366,7 @@ def run(client, cfg, st, stall=None, primary_meta=None, fallback=None,
     m.update_observed = lambda *a, **k: observed.append(True)
     try:
         m.run_once(client, cfg, st, stall=stall, check_forecast=check_forecast,
-                   watch=watch)
+                   watch=watch, formats=formats)
     finally:
         (m.build_forecast, m.fallback_sources, m.build_fallback,
          m.update_observed) = original
@@ -618,6 +618,24 @@ with tempfile.TemporaryDirectory() as frame_dir:
           st.fallback_active is False and st.grid is GRID
           and st.primary_unreadable is None and st.last_forecast_file == 'cycle_c.nc')
     check('and announces it', fw.calls == [('restored', PRIMARY)], fw.calls)
+
+    # The format watch sees every downloaded cycle - including the ones the
+    # build then refuses, which is exactly when its message is wanted.
+    class FakeFormats:
+        def __init__(self):
+            self.seen = []
+
+        def observe(self, path, filename):
+            self.seen.append(filename)
+
+    formats = FakeFormats()
+    st = state(last_forecast_file='cycle_a.nc', primary_reference=int(now) - 300,
+               grid=GRID, meta={'reference_time': int(now) - 300})
+    run(FakeClient(primary='cycle_b.nc'), cfg, st, fallback=BUILT,
+        primary_error=UNREADABLE, formats=formats)
+    run(FakeClient(primary='cycle_b.nc'), cfg, st, fallback=BUILT, formats=formats)
+    check('every new cycle is shown to the format watch, readable or not, once',
+          formats.seen == ['cycle_b.nc'], formats.seen)
 
     # Only the build is forgiven. A download that fails is worth trying again.
     st = state(last_forecast_file='cycle_a.nc', primary_reference=int(now) - 300,

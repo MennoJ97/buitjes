@@ -51,6 +51,7 @@ from .alerts import (
 from .conditions import ATTRIBUTION as CONDITIONS_ATTRIBUTION, ConditionsSource
 from .raster import MercatorResampler, StereographicResampler, TargetGrid
 from . import plausibility, verify
+from .health import FormatWatch, QualityWatch
 
 log = logging.getLogger('ingestor')
 
@@ -1214,7 +1215,7 @@ def forecast_check_due(config: Config, announced, quiet_since: float, now: float
 
 def run_once(client: KnmiClient, config: Config, state: State, conditions=None,
              check_forecast: bool = True, alert_runner=None, stall=None,
-             watch=None) -> None:
+             watch=None, formats=None) -> None:
     # A radar-only notification means the forecast cannot have moved, so looking
     # it up would spend a request to learn nothing.
     #
@@ -1247,6 +1248,10 @@ def run_once(client: KnmiClient, config: Config, state: State, conditions=None,
             downloaded = client.download(
                 config.dataset, config.version, filename, os.path.join(scratch, filename)
             )
+            # Before the build, and whatever the build makes of it: a layout
+            # change is worth a look even when it still decodes.
+            if formats:
+                formats.observe(downloaded, filename)
             # Only the build is caught, not the download: a download that fails
             # is worth retrying next pass, a file that downloaded and cannot be
             # read will read the same way every time. On 2026-12-07 KNMI renamed
@@ -1412,6 +1417,14 @@ def main() -> None:
     if watch:
         log.info('fallback alert on: both directions')
 
+    quality = QualityWatch.from_config(config)
+    if quality:
+        log.info('quality alert on: 2-hour bias outside %g-%gx the radar',
+                 QualityWatch.OUT_LOW, QualityWatch.OUT_HIGH)
+    formats = FormatWatch.from_config(config)
+    if formats:
+        log.info('format alert on: %s', formats.path)
+
     state = State()
     if stall:
         # Start the clock at boot, so a process that never manages to ingest
@@ -1423,7 +1436,7 @@ def main() -> None:
         try:
             run_once(client, config, state, conditions,
                      alert_runner=alert_runner, stall=stall, watch=watch,
-                     **continue_kwargs)
+                     formats=formats, **continue_kwargs)
             continue_kwargs = {'check_forecast': True}
             delay = seconds_until_next_publication(config, state, time.time())
         except RateLimited as exc:
@@ -1438,6 +1451,14 @@ def main() -> None:
         # raised as much as the ones that came back empty.
         if stall:
             stall.check(time.time())
+        # Same place and same reason: it has to run whatever the pass did.
+        # Guarded, because unlike stall.check it reads a database, and a
+        # monitoring hiccup must never take the ingest loop down with it.
+        if quality and quality.due(time.time()):
+            try:
+                quality.check(time.time(), verify.recent_bias(config, time.time()))
+            except Exception:
+                log.exception('quality check failed')
 
         # With notifications there is nothing to wait *for* on a timer: sit on
         # the subscription until KNMI announces a file. The timeout is only a

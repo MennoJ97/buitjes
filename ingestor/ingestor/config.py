@@ -71,6 +71,9 @@ class Config:
     stall_format: str
     stall_auth: str
     verify_dir: str = ''
+    # Health alerts (ingestor.health), sent to the fallback webhook. 0 disables.
+    quality_alert: int = 1
+    format_alert: int = 1
 
     @classmethod
     def from_env(cls) -> 'Config':
@@ -302,4 +305,8 @@ class Config:
             # off. Outside FRAME_DIR on purpose: everything in there can be
             # downloaded again, and this can't. See ingestor/verify.py.
             verify_dir=os.environ.get('VERIFY_DIR', '').strip(),
+            # Published rain far from the radar's over 2 h; needs VERIFY_DIR.
+            quality_alert=int(os.environ.get('QUALITY_ALERT', '1')),
+            # KNMI changing the forecast file's structure, readable or not.
+            format_alert=int(os.environ.get('FORMAT_ALERT', '1')),
         )

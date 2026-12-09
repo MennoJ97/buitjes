@@ -188,6 +188,54 @@ def connect(directory: str) -> sqlite3.Connection:
     return db
 
 
+#: The window and leads the quality alert judges, and the least rain it judges
+#: on. Calibrated on the six weeks before KNMI's December 2026 format changes:
+#: over 5,048 rainy cycles the 2-hour bias at these leads ran 0.51 to 3.77.
+QUALITY_WINDOW_SECONDS = 2 * 3600
+QUALITY_LEADS = (5, 30)
+QUALITY_MIN_RAIN_MM_H = 0.005
+QUALITY_MIN_CYCLES = 6
+
+
+def recent_bias(config, now: float) -> dict | None:
+    """Published rain against the radar over the last two hours, or None.
+
+    The ratio of sums over every published cycle (primary or stand-in alike:
+    the question is what reached the map) whose reference time falls in the
+    window, at 5-30 minutes ahead - short enough that a normal forecast is
+    close to the radar, long enough that the newest cycles are already scored.
+    None when there is too little to judge: fewer than QUALITY_MIN_CYCLES
+    scored cycles, or so little rain that a ratio is noise.
+    """
+    if not enabled(config):
+        return None
+    path = os.path.join(config.verify_dir, DB_NAME)
+    if not os.path.exists(path):
+        return None
+    db = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=30)
+    try:
+        cycles, forecast, observed, measured, fallback = db.execute(
+            """SELECT COUNT(DISTINCT f.reference_time), SUM(f.sum_forecast),
+                      SUM(f.sum_observed), SUM(f.measured), SUM(c.fallback)
+               FROM field_scores f JOIN cycles c USING (reference_time)
+               WHERE f.reference_time > ? AND f.reference_time <= ?
+                 AND f.lead_min BETWEEN ? AND ?""",
+            (int(now) - QUALITY_WINDOW_SECONDS, int(now), *QUALITY_LEADS)).fetchone()
+        rows, = db.execute(
+            """SELECT COUNT(*) FROM field_scores WHERE reference_time > ?
+               AND reference_time <= ? AND lead_min BETWEEN ? AND ?""",
+            (int(now) - QUALITY_WINDOW_SECONDS, int(now), *QUALITY_LEADS)).fetchone()
+    finally:
+        db.close()
+    if not cycles or cycles < QUALITY_MIN_CYCLES or not measured or not observed:
+        return None
+    rain = observed / measured
+    if rain < QUALITY_MIN_RAIN_MM_H:
+        return None
+    return {'bias': forecast / observed, 'rain_mm_h': rain, 'cycles': cycles,
+            'fallback_share': (fallback or 0) / rows if rows else 0.0}
+
+
 def _centi(value):
     return None if value is None else int(round(value * 100))
 
