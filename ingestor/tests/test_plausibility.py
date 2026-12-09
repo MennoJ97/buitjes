@@ -237,6 +237,27 @@ with tempfile.TemporaryDirectory() as frame_dir:
           ratio is None and error is None, (ratio, error))
 
 
+
+print('saying why a cycle is out of range')
+drift = p.explain(5.41, 4.85)
+check('a ratio that crept up is called a disagreement, not a unit change',
+      'not a unit change' in drift and '4.85x' in drift, drift)
+jump = p.explain(12.3, 1.4)
+check('a jump to about 12x points at the format', 'unit change' in jump
+      and 'not a unit change' not in jump and 'check the format' in jump, jump)
+tenth = p.explain(0.09, 1.1)
+check('so does a jump to about a twelfth', 'check the format' in tenth, tenth)
+odd = p.explain(4.6, 1.2)
+check('a jump of another size says they disagree, not which way to look',
+      'unit change' not in odd and 'disagree' in odd, odd)
+check('with no earlier cycle a 12x jump still points at the format',
+      'check the format' in p.explain(11.0, None))
+with tempfile.TemporaryDirectory() as frame_dir:
+    radar(frame_dir)
+    _, error = verdict(frame_dir, TRUTH * 12)
+    check('a refusal no longer always says "most likely a unit change"',
+          error is not None and 'most likely' not in error and 'check the format' in error, error)
+
 print()
 if failures:
     print(f'{len(failures)} check(s) failed: {", ".join(failures)}')

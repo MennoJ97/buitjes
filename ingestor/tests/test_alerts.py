@@ -439,6 +439,21 @@ check('and names the file it could not read',
 check('and still says how long since the last usable cycle', '31 min' in text, text)
 check('and why it was refused', '9.52x' in text, text)
 
+# 2026-12-09: the file read fine and the radar check refused it, and "Most
+# likely a format change" sent the reader looking for one that was not there.
+refused = Collecting()
+FallbackWatch(refused).engaged(
+    NOW, DATASET, 1907, unreadable='KNMI_PYSTEPS_BLEND_ENS_202612091830.nc',
+    problem='ImplausibleCycle: radar check: the first step holds 7.28x the rain the radar '
+            'saw (limit 0.25-4x); drifted there from 6.61x on the cycle before',
+    refused=True)
+text = refused.sent[0][1]
+check('a refused cycle is not blamed on the format', 'format' not in text, text)
+check('it says the files read fine and the radar check refused them',
+      'read fine' in text and 'radar check turned them down' in text, text)
+check('and keeps the guard\'s reason', 'drifted there from 6.61x' in text, text)
+check('and says what it waits for', 'agree again' in text, text)
+
 watch.cycle(NOW + 7600)
 watch.check(NOW + 7600)
 check('no second recovery, and the latch re-armed', len(sent.sent) == 2, sent.sent)

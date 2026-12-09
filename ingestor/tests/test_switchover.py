@@ -329,7 +329,7 @@ class FakeWatch:
     def __init__(self):
         self.calls = []
 
-    def engaged(self, now, dataset, quiet, unreadable=None, problem=None):
+    def engaged(self, now, dataset, quiet, unreadable=None, problem=None, refused=False):
         self.calls.append(('engaged', dataset, quiet, unreadable))
 
     def restored(self, now, dataset):
@@ -584,6 +584,8 @@ with tempfile.TemporaryDirectory() as frame_dir:
     check('and keeps why, in one line, for the alert',
           st.primary_problem.startswith('KeyError:') and '\n' not in st.primary_problem,
           st.primary_problem)
+
+    check('a file that could not be read is not called refused', st.primary_refused is False)
 
     # The next pass must not download and fail on the same file again.
     downloads = []

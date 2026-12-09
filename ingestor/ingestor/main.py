@@ -253,7 +253,8 @@ def build_forecast(path: str, config: Config, conditions=None, alert_runner=None
         try:
             ratio = plausibility.check_first_step(
                 source, resampler, config,
-                fetch_radar=radar_fetcher(client, config) if client is not None else None)
+                fetch_radar=radar_fetcher(client, config) if client is not None else None,
+                previous=gauges.recent_guard_ratio(config, source.reference_time))
         except plausibility.ImplausibleCycle as error:
             # Kept, and KNMI's first hour parked for the gauges, *because* it
             # is refused: the guard judges by the radar, and the radar can be
@@ -1012,6 +1013,9 @@ class State:
         # Proof of an outage rather than a cold start; see primary_is_stale.
         self.primary_unreadable: str | None = None
         self.primary_problem: str | None = None  # why, in one line, for the alert
+        # True when the file read fine and the radar check refused it: a
+        # different outage from a file that cannot be read, and worded so.
+        self.primary_refused: bool = False
 
 
 def seconds_until_next_publication(config: Config, state: State, now: float) -> float:
@@ -1164,7 +1168,8 @@ def refresh_fallback(client: KnmiClient, config: Config, state: State,
         if watch:
             watch.engaged(time.time(), meta['dataset'], quiet,
                           unreadable=state.primary_unreadable,
-                          problem=state.primary_problem)
+                          problem=state.primary_problem,
+                          refused=state.primary_refused)
     state.last_fallback_run = run_id
     state.fallback_active = True
     state.forecast_frames, state.meta, state.grid = frames, meta, grid
@@ -1284,12 +1289,15 @@ def run_once(client: KnmiClient, config: Config, state: State, conditions=None,
                 state.last_forecast_file = filename
                 state.primary_unreadable = filename
                 state.primary_problem = _one_line(sys.exc_info()[1])
+                state.primary_refused = isinstance(sys.exc_info()[1],
+                                                   plausibility.ImplausibleCycle)
 
     if built is not None:
         frames, meta, grid = built
         state.last_forecast_file = filename
         state.primary_unreadable = None
         state.primary_problem = None
+        state.primary_refused = False
         state.forecast_frames, state.meta, state.grid = frames, meta, grid
         reconcile_grid(config, grid, primary=True)
         # The transition the stall watch counts from, and deliberately down

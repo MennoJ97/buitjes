@@ -311,6 +311,26 @@ def record_guard(config, reference_time: int, verdict: str, ratio=None, detail=N
         log.warning('gauges: could not record the guard verdict (%s)', error)
 
 
+def recent_guard_ratio(config, reference_time: int, within: int = 1200):
+    """The newest judged ratio from the 20 minutes before ``reference_time``.
+
+    Read from ``guard_checks`` so it survives a restart; None when there is
+    none, or when gauges are off (the record is theirs). Never raises.
+    """
+    if not enabled(config):
+        return None
+    try:
+        with closing(connect(config)) as db:
+            row = db.execute(
+                'SELECT ratio FROM guard_checks WHERE reference_time < ? '
+                'AND reference_time >= ? AND ratio IS NOT NULL '
+                'ORDER BY reference_time DESC LIMIT 1',
+                (int(reference_time), int(reference_time) - within)).fetchone()
+    except sqlite3.Error:
+        return None
+    return row[0] if row else None
+
+
 # ------------------------------------------------------------------ the pass
 
 

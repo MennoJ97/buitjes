@@ -468,7 +468,8 @@ class FallbackWatch:
                             config.fallback_auth))
 
     def engaged(self, now: float, dataset: str, quiet_seconds: int | None,
-                unreadable: str | None = None, problem: str | None = None) -> None:
+                unreadable: str | None = None, problem: str | None = None,
+                refused: bool = False) -> None:
         """The stand-in has taken over. Speaks once per outage.
 
         ``unreadable`` is the newest primary file when KNMI *is* publishing but
@@ -476,13 +477,24 @@ class FallbackWatch:
         it needs a code change here, not patience — and on 2026-12-08 the
         "has been quiet" wording sent the reader to KNMI's status page for a
         format change.
+
+        ``refused`` says the file read fine and the radar check turned it down.
+        That is a third kind again: on 2026-12-09 "Most likely a format change"
+        sent the reader looking for one while KNMI and the radar had simply
+        drifted apart, and the radar turned out to be the one reading low.
         """
         if self.active:
             return
         self.active = True
         self.since = now
         ago = f'{max(1, quiet_seconds // 60)} min' if quiet_seconds else None
-        if unreadable:
+        if unreadable and refused:
+            lead = ('KNMI is still publishing the seamless ensemble and its files read '
+                    f'fine, but the radar check turned them down (newest: {unreadable}'
+                    + (f' - {problem}' if problem else '') + '). '
+                    + (f'Last usable cycle {ago} ago. ' if ago else ''))
+            until = 'KNMI\'s forecast and the radar agree again'
+        elif unreadable:
             lead = ('KNMI is still publishing the seamless ensemble, but the ingestor '
                     f'cannot use its files (newest: {unreadable}'
                     + (f' - {problem}' if problem else '') + '). Most likely a format '
@@ -500,7 +512,8 @@ class FallbackWatch:
             tags='warning',
             payload={'fallback': True, 'dataset': dataset,
                      'primary_quiet_seconds': quiet_seconds,
-                     'primary_unreadable': unreadable, 'primary_problem': problem},
+                     'primary_unreadable': unreadable, 'primary_problem': problem,
+                     'primary_refused': refused},
         )
 
     def restored(self, now: float, dataset: str) -> None:
@@ -512,7 +525,7 @@ class FallbackWatch:
         self.since = None
         self.notifier.deliver(
             'KNMI forecast restored',
-            f'{dataset} is publishing again after '
+            f'{dataset} is back on the map after '
             f'{max(1, stood_in // 60)} min on the stand-in. Ensemble spread is back.',
             tags='white_check_mark',
             payload={'fallback': False, 'dataset': dataset,

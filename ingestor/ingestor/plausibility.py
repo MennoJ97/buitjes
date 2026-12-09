@@ -118,13 +118,47 @@ def radar_for(source, resampler, config, fetch_radar=None):
     return valid_time, values, measured, 'on disk'
 
 
-def check_first_step(source, resampler, config, fetch_radar=None) -> float | None:
+#: A ratio within this factor of the cycle before is a drift, not a jump.
+DRIFT_FACTOR = 2.0
+#: What a unit slip looks like: 5-minute sums read as rates or the other way
+#: round, 12x or 1/12x. Within this factor of that, a jump is called one.
+UNIT_FACTOR = 12.0
+UNIT_TOLERANCE = 2.0
+
+
+def explain(ratio: float, previous: float | None) -> str:
+    """Why a ratio this far out is probably happening, in one clause.
+
+    The guard was built for unit changes, and its first refusals said "most
+    likely a unit change" every time. On 2026-12-09 they said it about KNMI and
+    the radar drifting apart over an hour (3.5x, 3.7x, 4.9x ... 9x, the layout
+    untouched), and the gauges then sided with KNMI. A unit change is a jump to
+    about 12x or 1/12x between one cycle and the next; anything that got there
+    gradually is the weather or the radar, and the message says which it looks
+    like rather than always blaming the units.
+    """
+    if previous is not None and previous > 0 and \
+            1 / DRIFT_FACTOR <= ratio / previous <= DRIFT_FACTOR:
+        return (f'drifted there from {previous:.2f}x on the cycle before, so KNMI and the '
+                'radar disagree - not a unit change')
+    unit_like = any(1 / UNIT_TOLERANCE <= ratio / unit <= UNIT_TOLERANCE
+                    for unit in (UNIT_FACTOR, 1 / UNIT_FACTOR))
+    jumped = f' from {previous:.2f}x on the cycle before' if previous else ''
+    if unit_like:
+        return f'jumped{jumped} by about the factor a unit change gives - check the format'
+    return f'jumped{jumped}; KNMI and the radar disagree, check the log'
+
+
+def check_first_step(source, resampler, config, fetch_radar=None,
+                     previous: float | None = None) -> float | None:
     """Raise :class:`ImplausibleCycle` if step one cannot be this weather.
 
     Returns the forecast/radar ratio when there was enough rain to judge one,
     else None (no radar at all, a changed grid, or a dry radar that passed).
     ``fetch_radar(reference_time, target_grid)`` returns ``(valid_time,
     mm/h on target_grid, measured mask)`` or None; see :func:`radar_for`.
+    ``previous`` is the ratio of a recent earlier cycle, if known; it only
+    changes the wording of a refusal (see :func:`explain`).
     """
     found = radar_for(source, resampler, config, fetch_radar)
     if found is None:
@@ -164,6 +198,6 @@ def check_first_step(source, resampler, config, fetch_radar=None) -> float | Non
     if not 1 / MAX_RATIO <= ratio <= MAX_RATIO:
         raise ImplausibleCycle(
             f'radar check: the first step holds {ratio:.2f}x the rain the radar saw '
-            f'(limit {1 / MAX_RATIO:g}-{MAX_RATIO:g}x) - most likely a unit change',
+            f'(limit {1 / MAX_RATIO:g}-{MAX_RATIO:g}x); {explain(ratio, previous)}',
             ratio=ratio)
     return ratio
