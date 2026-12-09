@@ -1251,7 +1251,10 @@ def run_once(client: KnmiClient, config: Config, state: State, conditions=None,
             # Before the build, and whatever the build makes of it: a layout
             # change is worth a look even when it still decodes.
             if formats:
-                formats.observe(downloaded, filename)
+                try:
+                    formats.observe(downloaded, filename)  # never raises; belt and braces
+                except Exception:
+                    log.exception('format watch failed')
             # Only the build is caught, not the download: a download that fails
             # is worth retrying next pass, a file that downloaded and cannot be
             # read will read the same way every time. On 2026-12-07 KNMI renamed

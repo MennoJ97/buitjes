@@ -230,28 +230,36 @@ class FormatWatch:
         return cls(notifier, config.frame_dir)
 
     def observe(self, path: str, filename: str) -> list[str] | None:
-        """Fingerprint one downloaded cycle. Returns the change, if there was one."""
+        """Fingerprint one downloaded cycle. Returns the change, if there was one.
+
+        Never raises. It runs in run_once ahead of the build, and an exception
+        out of here would abandon the cycle unrecorded - re-downloading the same
+        file every pass and publishing nothing, which is the outage of
+        2026-12-07 all over again, caused by the thing meant to report it.
+        """
+        try:
+            return self._observe(path, filename)
+        except Exception:
+            log.exception('format: watch failed on %s; the cycle carries on', filename)
+            return None
+
+    def _observe(self, path: str, filename: str) -> list[str] | None:
         try:
             current = fingerprint(path)
         except Exception as error:
             log.info('format: could not fingerprint %s (%s)', filename, error)
             return None
-        try:
-            with open(self.path) as handle:
-                known = json.load(handle)
-        except FileNotFoundError:
-            known = None
-        except (OSError, ValueError) as error:
-            log.warning('format: unreadable %s (%s); starting afresh', self.path, error)
-            known = None
+        known = self._load()
 
-        if known is not None and known.get('fingerprint') == current:
+        if known is not None and known['fingerprint'] == current:
             # Same layout: only remember the newest file in it, so a change
-            # can name the window it happened in.
-            self._save(current, known.get('since', known.get('file')), filename)
+            # can name the window it happened in - and retry a notice that
+            # did not get through when the change was found.
+            pending = self._deliver(known.get('pending'))
+            self._save(current, known.get('since', known.get('file')), filename, pending)
             return None
-        self._save(current, filename, filename)
         if known is None:
+            self._save(current, filename, filename, None)
             log.info('format: recorded the layout of %s (%d keys)', filename, len(current))
             return None
 
@@ -259,21 +267,52 @@ class FormatWatch:
         change = describe_change(known['fingerprint'], current, limit=None)
         log.warning('format: KNMI changed the forecast file layout between %s and %s:\n  %s',
                     previous, filename, '\n  '.join(change))
-        if self.notifier:
-            self.notifier.deliver(
-                'KNMI changed the forecast file format',
-                f'{filename} is laid out differently from {previous}:\n'
-                + '\n'.join(describe_change(known['fingerprint'], current))
-                + '\nThe ingestor still reads and checks it, but look before trusting '
-                  'the numbers: twice in December 2026 a change like this altered '
-                  'what the values mean.',
-                tags='warning', payload={'file': filename, 'previous': previous})
+        notice = {
+            'title': 'KNMI changed the forecast file format',
+            'body': (f'{filename} is laid out differently from {previous}:\n'
+                     + '\n'.join(describe_change(known['fingerprint'], current))
+                     + '\nThe ingestor still reads and checks it, but look before trusting '
+                       'the numbers: twice in December 2026 a change like this altered '
+                       'what the values mean.'),
+            'payload': {'file': filename, 'previous': previous},
+        }
+        # Saved with the notice still pending until it has been delivered: a
+        # layout change happens once, and a message lost to a webhook outage
+        # would otherwise never be sent at all. Unlike the stall and fallback
+        # alerts this retries - it is one message, not one per cycle.
+        self._save(current, filename, filename, self._deliver(notice))
         return change
 
-    def _save(self, current: dict, since: str | None, filename: str) -> None:
+    def _load(self) -> dict | None:
+        try:
+            with open(self.path) as handle:
+                known = json.load(handle)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as error:
+            log.warning('format: unreadable %s (%s); starting afresh', self.path, error)
+            return None
+        if not isinstance(known, dict) or not isinstance(known.get('fingerprint'), dict):
+            log.warning('format: %s holds no fingerprint; starting afresh', self.path)
+            return None
+        return known
+
+    def _deliver(self, notice: dict | None) -> dict | None:
+        """Send a notice. Returns it if it still has to go, else None."""
+        if not notice or self.notifier is None:
+            return notice
+        delivered = self.notifier.deliver(notice['title'], notice['body'], tags='warning',
+                                          payload=notice.get('payload'))
+        if not delivered:
+            log.warning('format: notice not delivered; will retry next cycle')
+            return notice
+        return None
+
+    def _save(self, current: dict, since: str | None, filename: str,
+              pending: dict | None) -> None:
         """``since``: the first file in this layout; ``file``: the newest."""
         temporary = self.path + '.tmp'
         with open(temporary, 'w') as handle:
-            json.dump({'since': since, 'file': filename, 'fingerprint': current}, handle,
-                      indent=1, sort_keys=True)
+            json.dump({'since': since, 'file': filename, 'fingerprint': current,
+                       'pending': pending}, handle, indent=1, sort_keys=True)
         os.replace(temporary, self.path)

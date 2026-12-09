@@ -236,6 +236,60 @@ with tempfile.TemporaryDirectory() as scratch:
     check('a damaged fingerprint file starts afresh rather than crashing',
           fw.observe(first, 'F.nc') is None and json.load(open(fw.path))['file'] == 'F.nc')
 
+class Failing(Collecting):
+    """A webhook that is down until told otherwise."""
+
+    def __init__(self):
+        super().__init__()
+        self.up = False
+
+    def deliver(self, title, body, tags='', payload=None):
+        if not self.up:
+            return False
+        return super().deliver(title, body, tags, payload)
+
+
+with tempfile.TemporaryDirectory() as scratch:
+    inbox = Failing()
+    fw = FormatWatch(inbox, scratch)
+    first, second = os.path.join(scratch, 'a.nc'), os.path.join(scratch, 'b.nc')
+    knmi_file(first, 'cf17')
+    knmi_file(second, 'cf112')
+    fw.observe(first, 'A.nc')
+    fw.observe(second, 'B.nc')
+    check('a notice the webhook refused is kept, not lost',
+          inbox.sent == [] and json.load(open(fw.path))['pending'] is not None)
+    fw.observe(second, 'C.nc')
+    check('and tried again on the next cycle while it is still down',
+          inbox.sent == [] and json.load(open(fw.path))['pending'] is not None)
+    inbox.up = True
+    fw.observe(second, 'D.nc')
+    check('and sent once the webhook is back, naming the change',
+          len(inbox.sent) == 1 and 'B.nc' in inbox.sent[0][1]
+          and json.load(open(fw.path))['pending'] is None, inbox.sent)
+    fw.observe(second, 'E.nc')
+    check('and only once', len(inbox.sent) == 1)
+
+with tempfile.TemporaryDirectory() as scratch:
+    fw = FormatWatch(Collecting(), scratch)
+    first = os.path.join(scratch, 'a.nc')
+    knmi_file(first, 'cf17')
+    with open(fw.path, 'w') as handle:
+        handle.write('{}')                       # valid JSON, no fingerprint
+    check('a fingerprint file with no fingerprint in it starts afresh',
+          fw.observe(first, 'A.nc') is None and 'fingerprint' in json.load(open(fw.path)))
+
+    # Nothing in the watch may take a cycle down with it: here it cannot
+    # even write its file.
+    blocked = FormatWatch(Collecting(), os.path.join(scratch, 'no-such-dir'))
+    try:
+        result = blocked.observe(first, 'A.nc')
+        raised = False
+    except Exception:
+        raised = True
+    check('a watch that cannot save its state says so and lets the cycle carry on',
+          not raised and result is None)
+
 with tempfile.TemporaryDirectory() as scratch:
     fw = FormatWatch(None, scratch)
     first, second = os.path.join(scratch, 'a.nc'), os.path.join(scratch, 'b.nc')
