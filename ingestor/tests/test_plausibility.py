@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 from ingestor import plausibility as p  # noqa: E402
 from ingestor.encode import encode_frame  # noqa: E402
+from ingestor.knmi import RateLimited  # noqa: E402
 from ingestor.main import observed_frame_name  # noqa: E402
 from ingestor.raster import MercatorResampler  # noqa: E402
 
@@ -82,13 +83,15 @@ def verdict(frame_dir, field, fetch_radar=None):
 class FakeFetch:
     """Stands in for main.radar_fetcher: the radar KNMI would hand back."""
 
-    def __init__(self, field=TRUTH, valid_time=REF, fail=False, nothing=False):
+    def __init__(self, field=TRUTH, valid_time=REF, fail=False, nothing=False, limited=False):
         self.field, self.valid_time = field, valid_time
-        self.fail, self.nothing = fail, nothing
+        self.fail, self.nothing, self.limited = fail, nothing, limited
         self.calls = []
 
     def __call__(self, reference_time, target):
         self.calls.append(reference_time)
+        if self.limited:
+            raise RateLimited(60)
         if self.fail:
             raise ConnectionError('reset by peer')
         if self.nothing:
@@ -218,6 +221,15 @@ with tempfile.TemporaryDirectory() as frame_dir:
 
     ratio, error = verdict(frame_dir, TRUTH / 12, FakeFetch(nothing=True))
     check('and so does a fetch that finds no radar file', error is not None, (ratio, error))
+
+    # Being rate-limited is not a radar hiccup: the main loop backs off on it,
+    # and only if it gets to see it.
+    try:
+        verdict(frame_dir, TRUTH, FakeFetch(limited=True))
+        escaped = False
+    except RateLimited:
+        escaped = True
+    check('a rate limit is passed up to the loop, not swallowed', escaped)
 
 with tempfile.TemporaryDirectory() as frame_dir:
     ratio, error = verdict(frame_dir, TRUTH / 12, FakeFetch(nothing=True))

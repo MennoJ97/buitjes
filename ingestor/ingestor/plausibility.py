@@ -28,6 +28,7 @@ import os
 import numpy as np
 
 from .encode import DRY_THRESHOLD_MM_H, decode_frame
+from .knmi import RateLimited
 
 log = logging.getLogger('ingestor.plausibility')
 
@@ -89,6 +90,8 @@ def radar_for(source, resampler, config, fetch_radar=None):
     if found is None and fetch_radar is not None:
         try:
             fetched = fetch_radar(reference, resampler.target)
+        except RateLimited:
+            raise  # the loop's back-off: swallowed here, the next pass asks again at once
         except Exception as error:  # a radar hiccup must not cost the cycle
             log.warning('plausibility: could not fetch the radar (%s)', error)
             fetched = None
