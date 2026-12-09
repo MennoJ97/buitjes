@@ -71,12 +71,30 @@ def radar(frame_dir, field=TRUTH, valid_time=REF, measured=None):
         handle.write(encode_frame(values, 100.0, measured))
 
 
-def verdict(frame_dir, field):
+def verdict(frame_dir, field, fetch_radar=None):
     config = SimpleNamespace(frame_dir=frame_dir, max_precip=100.0)
     try:
-        return p.check_first_step(FakeSource(field), RESAMPLER, config), None
+        return p.check_first_step(FakeSource(field), RESAMPLER, config, fetch_radar), None
     except p.ImplausibleCycle as error:
         return None, str(error)
+
+
+class FakeFetch:
+    """Stands in for main.radar_fetcher: the radar KNMI would hand back."""
+
+    def __init__(self, field=TRUTH, valid_time=REF, fail=False, nothing=False):
+        self.field, self.valid_time = field, valid_time
+        self.fail, self.nothing = fail, nothing
+        self.calls = []
+
+    def __call__(self, reference_time, target):
+        self.calls.append(reference_time)
+        if self.fail:
+            raise ConnectionError('reset by peer')
+        if self.nothing:
+            return None
+        values = RESAMPLER(RESAMPLER.crop(self.field))
+        return self.valid_time, values, np.ones(values.shape, dtype=bool)
 
 
 print('weighing the first step against the radar')
@@ -160,6 +178,51 @@ with tempfile.TemporaryDirectory() as frame_dir:
     ratio, error = verdict(frame_dir, np.full_like(TRUTH, 2.0))
     check('a dry radar with rain everywhere at +5 min is refused',
           error is not None and 'dry' in error, (ratio, error))
+
+
+print('fetching the radar when the disk has fallen behind')
+
+# 2026-12-09: every refusal left the newest radar frame on disk five minutes
+# staler, because observed frames are only topped up relative to the cycle
+# that was published. At the fourth refusal none was within 15 minutes, the
+# check stood aside, and a cycle with a tenth of the rain went out - every 20
+# minutes, all night, with the fallback never engaging.
+with tempfile.TemporaryDirectory() as frame_dir:
+    radar(frame_dir, valid_time=REF - 1200)          # four refusals old
+    fetch = FakeFetch()
+    ratio, error = verdict(frame_dir, TRUTH / 12, fetch)
+    check('a cycle a twelfth as wet is caught even with the disk 20 min behind',
+          error is not None and fetch.calls == [REF], (ratio, error, fetch.calls))
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    # The stale frame on disk says 12x the rain; the radar now says TRUTH. The
+    # verdict has to come from the fetched one, or a stale frame decides it.
+    radar(frame_dir, field=TRUTH * 12, valid_time=REF - 600)
+    fetch = FakeFetch()
+    ratio, error = verdict(frame_dir, TRUTH, fetch)
+    check('a fetched radar beats an older frame on disk',
+          error is None and abs(ratio - 1) < 0.05 and fetch.calls == [REF], (ratio, error))
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    radar(frame_dir, valid_time=REF - 300)           # steady state: one step back
+    fetch = FakeFetch()
+    ratio, error = verdict(frame_dir, TRUTH, fetch)
+    check('a frame one step before the reference is used without asking KNMI',
+          error is None and fetch.calls == [], fetch.calls)
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    radar(frame_dir, valid_time=REF - 600)
+    ratio, error = verdict(frame_dir, TRUTH / 12, FakeFetch(fail=True))
+    check('a failed fetch falls back to the older frame on disk, not to no check',
+          error is not None, (ratio, error))
+
+    ratio, error = verdict(frame_dir, TRUTH / 12, FakeFetch(nothing=True))
+    check('and so does a fetch that finds no radar file', error is not None, (ratio, error))
+
+with tempfile.TemporaryDirectory() as frame_dir:
+    ratio, error = verdict(frame_dir, TRUTH / 12, FakeFetch(nothing=True))
+    check('only with no radar anywhere does a cycle go unchecked',
+          ratio is None and error is None, (ratio, error))
 
 
 print()

@@ -25,6 +25,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
+from ingestor import blend  # noqa: E402
 from ingestor.blend import BlendFile, step_seconds  # noqa: E402
 
 failures = []
@@ -100,22 +101,24 @@ with tempfile.TemporaryDirectory() as scratch:
         rain = source.members(0)
         check('the renamed coordinates are read',
               list(source.lat) == [50.0, 51.0, 52.0] and len(source.lon) == 4)
-        # The metadata says 5-minute sums; the values are rates (bias 9.5 read
-        # as sums on 2026-12-08). Taken at face value, not multiplied by 12.
-        check('CF-1.12 precip_accum is read as the rate its values are',
-              np.isclose(rain[0, 1, 2], 0.10) and np.isclose(rain[1, 1, 2], 0.25),
+        # The labels say 5-minute sums, and they are what is read. For one
+        # night (77a6fca) CF-1.12 was read as rates on the strength of one bad
+        # evening, and the next morning published a tenth of the rain.
+        check('CF-1.12 precip_accum is read by its labels, as 5-minute sums',
+              np.isclose(rain[0, 1, 2], 1.2) and np.isclose(rain[1, 1, 2], 3.0),
               rain[:, 1, 2])
-        check('and says so, for the log', 'CF-1.12' in source.reading, source.reading)
+        check('and says so, for the log', 'x12' in source.reading, source.reading)
 
-    # Only that layout. The same variable under the CF-1.7 header of
-    # 2026-12-07 still holds 5-minute sums.
-    path = os.path.join(scratch, 'cf17.nc')
-    write(path, 'precip_accum', packed_cycle(), 0.01, b'kg m-2',
-          coords=('latitude', 'longitude'),
-          bounds=[[0, 300], [300, 600], [600, 900]], conventions=b'CF-1.7')
-    with BlendFile(path) as source:
-        check('any other layout of precip_accum is still read as sums',
-              np.isclose(source.members(0)[0, 1, 2], 1.2), source.members(0)[:, 1, 2])
+    # The override itself still works, should a layout ever earn one.
+    blend.RATE_DESPITE_METADATA = ('CF-1.12',)
+    try:
+        with BlendFile(path) as source:
+            check('a layout listed in RATE_DESPITE_METADATA is read as rates',
+                  np.isclose(source.members(0)[0, 1, 2], 0.10), source.members(0)[:, 1, 2])
+            check('and the log line says the labels were overruled',
+                  'although the metadata says' in source.reading, source.reading)
+    finally:
+        blend.RATE_DESPITE_METADATA = ()
 
     # time_bounds is KNMI saying the interval outright, so it wins over the
     # spacing of the axis: here the steps are 5 minutes apart but each one is

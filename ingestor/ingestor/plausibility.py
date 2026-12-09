@@ -54,34 +54,76 @@ class ImplausibleCycle(ValueError):
     """A cycle that decoded but disagrees with the radar beyond any weather."""
 
 
-def radar_frame(config, reference_time: int):
-    """The observed frame to compare with: newest within MAX_RADAR_AGE_S."""
+#: A frame on disk this close to the reference time is used without asking KNMI.
+#: One step: in steady state the newest observed frame is the one *before* the
+#: reference time (frames are topped up after a cycle publishes, relative to
+#: it), so anything tighter would spend two requests a cycle for nothing.
+FRESH_RADAR_S = 300
+
+
+def radar_frame(config, reference_time: int, oldest: int):
+    """The newest observed frame on disk from ``oldest`` to the first step."""
     from .main import observed_frame_name  # late: main imports this module
 
-    for valid_time in range(reference_time + 300, reference_time - MAX_RADAR_AGE_S - 1, -300):
+    for valid_time in range(reference_time + 300, oldest - 1, -300):
         path = os.path.join(config.frame_dir, observed_frame_name(valid_time))
         if os.path.exists(path):
             return valid_time, path
     return None
 
 
-def check_first_step(source, resampler, config) -> float | None:
+def radar_for(source, resampler, config, fetch_radar=None):
+    """``(valid_time, values, measured, where)`` to weigh step one against, or None.
+
+    Disk first, but only a frame at most one step before the reference: the observed
+    frames on disk are topped up relative to the *published* cycle, so while
+    cycles are being refused they stop advancing. On 2026-12-09 that let the
+    disk frame age 5 minutes per refusal until, at the fourth, none was within
+    reach - the check said "not checked" and a cycle with a tenth of the rain
+    went out, every 20 minutes all night. So past that, ``fetch_radar`` (main
+    passes one bound to the KNMI client) is asked for the radar itself; an
+    older frame on disk is the last resort, not the first.
+    """
+    reference = source.reference_time
+    found = radar_frame(config, reference, reference - FRESH_RADAR_S)
+    if found is None and fetch_radar is not None:
+        try:
+            fetched = fetch_radar(reference, resampler.target)
+        except Exception as error:  # a radar hiccup must not cost the cycle
+            log.warning('plausibility: could not fetch the radar (%s)', error)
+            fetched = None
+        if fetched is not None:
+            valid_time, values, measured = fetched
+            values = np.where(np.asarray(values) >= DRY_THRESHOLD_MM_H,
+                              np.minimum(values, config.max_precip), 0.0)
+            return valid_time, values, np.asarray(measured, dtype=bool), 'fetched'
+    if found is None:
+        found = radar_frame(config, reference, reference - MAX_RADAR_AGE_S)
+    if found is None:
+        return None
+    valid_time, path = found
+    with open(path, 'rb') as handle:
+        values, measured = decode_frame(handle.read(), config.max_precip)
+    return valid_time, values, measured, 'on disk'
+
+
+def check_first_step(source, resampler, config, fetch_radar=None) -> float | None:
     """Raise :class:`ImplausibleCycle` if step one cannot be this weather.
 
     Returns the forecast/radar ratio when there was enough rain to judge one,
-    else None (no radar frame, a changed grid, or a dry radar that passed).
+    else None (no radar at all, a changed grid, or a dry radar that passed).
+    ``fetch_radar(reference_time, target_grid)`` returns ``(valid_time,
+    mm/h on target_grid, measured mask)`` or None; see :func:`radar_for`.
     """
-    found = radar_frame(config, source.reference_time)
+    found = radar_for(source, resampler, config, fetch_radar)
     if found is None:
-        log.info('plausibility: no radar frame within %d min of %s; not checked',
-                 MAX_RADAR_AGE_S // 60, source.reference_time)
+        log.warning('plausibility: no radar within %d min of %s; NOT CHECKED',
+                    MAX_RADAR_AGE_S // 60, source.reference_time)
         return None
-    radar_time, path = found
-    with open(path, 'rb') as handle:
-        observed, measured = decode_frame(handle.read(), config.max_precip)
+    radar_time, observed, measured, where = found
     if observed.shape != (resampler.height, resampler.width):
-        log.info('plausibility: radar frame is %dx%d, the forecast grid %dx%d; not checked',
-                 observed.shape[1], observed.shape[0], resampler.width, resampler.height)
+        log.warning('plausibility: radar frame is %dx%d, the forecast grid %dx%d; NOT CHECKED',
+                    observed.shape[1], observed.shape[0], resampler.width, resampler.height)
         return None
 
     mean = resampler.crop(source.members(0)).mean(axis=0)
@@ -107,7 +149,7 @@ def check_first_step(source, resampler, config) -> float | None:
 
     ratio = float(forecast[seen].sum() / observed[seen].sum())
     log.info('plausibility: first step holds %.2fx the rain the radar saw %d min '
-             'earlier (%d wet pixels)', ratio, lead, wet_pixels)
+             'earlier (%d wet pixels, radar %s)', ratio, lead, wet_pixels, where)
     if not 1 / MAX_RATIO <= ratio <= MAX_RATIO:
         raise ImplausibleCycle(
             f'radar check: the first step holds {ratio:.2f}x the rain the radar saw '

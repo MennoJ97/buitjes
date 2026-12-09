@@ -142,15 +142,19 @@ ACCUMULATION_VARIABLE = 'precip_accum'
 LAT_NAMES = ('lat', 'latitude')
 LON_NAMES = ('lon', 'longitude')
 
-#: Layouts whose ``precip_accum`` holds rates in mm/h whatever its metadata says.
-#: The CF-1.12 files (from the 13:05 UTC cycle of 2026-12-08) label the variable
-#: kg m-2, ``cell_methods: time: sum`` and give 300 s ``time_bounds``, but the
-#: numbers are the size of the radar's mm/h: read as 5-minute sums (x12) the
-#: first cycle scored a bias of 9.5 against the radar, where the fallback ran at
-#: 0.8-1.1 that evening. Should KNMI make the values match the labels, this is
-#: wrong by 12x the other way - which is what main's radar check is for: it
-#: refuses the cycle rather than publishing a forecast a twelfth as wet.
-RATE_DESPITE_METADATA = ('CF-1.12',)
+#: Layouts whose ``precip_accum`` is to be read as rates in mm/h whatever its
+#: metadata says. Empty, and meant to stay that way: trust the labels and let
+#: the radar check in :mod:`ingestor.plausibility` refuse what they get wrong.
+#:
+#: It held 'CF-1.12' from 77a6fca (evening of 2026-12-08) to the next morning,
+#: and that was a mistake worth remembering. The first CF-1.12 cycles were 9x
+#: too wet read by their labels, so they were declared rates. But the factor
+#: between KNMI's values and the radar drifted all night (0.76 at 20:20 UTC,
+#: 0.05 at 00:00, 0.10 at 04:00, 0.19 at 08:00, against 1/12 = 0.083 for a true
+#: 5-minute sum) with the rain itself in the right place throughout. From about
+#: 23:00 the labels were right and the "rates" reading published a tenth of the
+#: rain. One evening was not evidence of a unit, only of a bad evening.
+RATE_DESPITE_METADATA: tuple = ()
 
 
 def _first_present(file, names):

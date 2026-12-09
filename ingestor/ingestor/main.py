@@ -206,7 +206,37 @@ def published_steps(valid_times, reference_time: int, config: Config) -> set[int
     return kept
 
 
-def build_forecast(path: str, config: Config, conditions=None, alert_runner=None):
+def radar_fetcher(client: KnmiClient, config: Config):
+    """A ``fetch_radar`` for the plausibility check, bound to the KNMI client.
+
+    The newest RTCOR file from MAX_RADAR_AGE_S before the reference time to
+    its first step, resampled onto the grid asked for. Held in memory, not
+    written as an observed frame: the grid it is asked for is the forecast's,
+    and the observed set on disk must stay on the published one.
+    """
+    def fetch(reference_time: int, target: TargetGrid):
+        oldest = reference_time - plausibility.MAX_RADAR_AGE_S
+        names = client.newest_filenames(config.observed_dataset, config.observed_version, 6)
+        usable = sorted(((valid_time_from_filename(n), n) for n in names
+                         if valid_time_from_filename(n) is not None
+                         and oldest <= valid_time_from_filename(n) <= reference_time + 300),
+                        reverse=True)
+        if not usable:
+            return None
+        valid_time, name = usable[0]
+        with tempfile.TemporaryDirectory() as scratch:
+            path = client.download(config.observed_dataset, config.observed_version,
+                                   name, os.path.join(scratch, name))
+            with RadarFile(path) as radar:
+                resample = StereographicResampler(target, radar.proj4, radar.corners,
+                                                  radar.columns, radar.rows, radar.pixel_size)
+                values, measured = resample(*radar.rate_and_validity())
+        return valid_time, values, measured
+    return fetch
+
+
+def build_forecast(path: str, config: Config, conditions=None, alert_runner=None,
+                   client: KnmiClient | None = None):
     """Decode one forecast cycle into frames. Returns (frames, meta, grid).
 
     Weighs the first step against the radar before anything is written, and
@@ -221,7 +251,8 @@ def build_forecast(path: str, config: Config, conditions=None, alert_runner=None
             source,
             MercatorResampler(source.lat, source.lon, config.crop_bounds,
                               config.output_height),
-            config)
+            config,
+            fetch_radar=radar_fetcher(client, config) if client is not None else None)
         return build_from_source(source, config, conditions, alert_runner)
 
 
@@ -1223,7 +1254,8 @@ def run_once(client: KnmiClient, config: Config, state: State, conditions=None,
             # stand-in and the radar below it too, so the page went blank for
             # 15 hours while re-fetching the same 28 MB once a minute.
             try:
-                built = build_forecast(downloaded, config, conditions, alert_runner)
+                built = build_forecast(downloaded, config, conditions, alert_runner,
+                                       client=client)
             except RateLimited:
                 raise  # the loop's back-off, not a property of the file
             except Exception:
