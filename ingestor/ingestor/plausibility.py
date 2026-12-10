@@ -15,6 +15,10 @@ the units sits at 12 or 1/12. The bound between them is wide on purpose: this is
 a tripwire for broken decoding, not a skill score, and a refused cycle costs the
 ensemble for one cycle while a wrong one goes straight onto the map.
 
+Outside that range a cycle is still let through when it *drifted* there rather
+than jumped: see :func:`judge`, and 2026-12-09, when the radar was the one that
+was wrong.
+
 The ensemble *mean* is compared, not the probability-matched mean the map
 shows: the mean is the one reduction that conserves the members' water, so a
 ratio of sums means what it says.
@@ -118,47 +122,68 @@ def radar_for(source, resampler, config, fetch_radar=None):
     return valid_time, values, measured, 'on disk'
 
 
-#: A ratio within this factor of the cycle before is a drift, not a jump.
+#: Outside the normal range, a ratio within this factor of the last cycle that
+#: passed is a drift, and is let through; further than that is a jump.
 DRIFT_FACTOR = 2.0
+#: Past this, a cycle is refused however it got there. KNMI's blend has been
+#: seen at 9x the radar and right (2026-12-09); 20x is beyond any weather.
+HARD_RATIO = 20.0
 #: What a unit slip looks like: 5-minute sums read as rates or the other way
 #: round, 12x or 1/12x. Within this factor of that, a jump is called one.
 UNIT_FACTOR = 12.0
 UNIT_TOLERANCE = 2.0
 
 
-def explain(ratio: float, previous: float | None) -> str:
-    """Why a ratio this far out is probably happening, in one clause.
+def judge(ratio: float, last_passed: float | None) -> str | None:
+    """None to pass a ratio, or why it is refused, in one clause.
 
-    The guard was built for unit changes, and its first refusals said "most
-    likely a unit change" every time. On 2026-12-09 they said it about KNMI and
-    the radar drifting apart over an hour (3.5x, 3.7x, 4.9x ... 9x, the layout
-    untouched), and the gauges then sided with KNMI. A unit change is a jump to
-    about 12x or 1/12x between one cycle and the next; anything that got there
-    gradually is the weather or the radar, and the message says which it looks
-    like rather than always blaming the units.
+    Inside 0.25-4x a cycle passes as it always has. Outside it, what matters is
+    how it got there. The guard exists for unit changes, and a unit change is a
+    *jump*: one cycle to the next, by about 12x. On 2026-12-09 the guard
+    refused 46 cycles that had *drifted* out instead, from 3.7x to 9x over more
+    than an hour, with the layout untouched. The radar was the one that was
+    wrong: in drizzle from low cloud it caught a fifth of what the rain gauges
+    did, and the refused KNMI cycles were closer to the gauges than the radar
+    itself (CSI at the gauges 0.20 against the stand-in's 0.04). So:
+
+    * within DRIFT_FACTOR of the last cycle that *passed* (not merely the cycle
+      before, which may itself have been refused): a drift, let through;
+    * further than that, or with no passed cycle to compare with: refused;
+    * beyond HARD_RATIO either way: refused, however slowly it got there.
+
+    Comparing with the last *passed* cycle is what keeps a real unit change
+    out: after the jump, every cycle at 12x looks steady next to the one
+    before it, but still 12x away from the last good one.
     """
-    if previous is not None and previous > 0 and \
-            1 / DRIFT_FACTOR <= ratio / previous <= DRIFT_FACTOR:
-        return (f'drifted there from {previous:.2f}x on the cycle before, so KNMI and the '
-                'radar disagree - not a unit change')
+    if 1 / MAX_RATIO <= ratio <= MAX_RATIO:
+        return None
+    if not 1 / HARD_RATIO <= ratio <= HARD_RATIO:
+        return f'beyond the hard limit of 1/{HARD_RATIO:g}-{HARD_RATIO:g}x; {_hint(ratio)}'
+    if last_passed is None or last_passed <= 0:
+        return f'and no cycle passed in the last hour to tell a drift from a jump; {_hint(ratio)}'
+    if 1 / DRIFT_FACTOR <= ratio / last_passed <= DRIFT_FACTOR:
+        return None
+    return f'jumped from {last_passed:.2f}x on the last cycle that passed; {_hint(ratio)}'
+
+
+def _hint(ratio: float) -> str:
     unit_like = any(1 / UNIT_TOLERANCE <= ratio / unit <= UNIT_TOLERANCE
                     for unit in (UNIT_FACTOR, 1 / UNIT_FACTOR))
-    jumped = f' from {previous:.2f}x on the cycle before' if previous else ''
-    if unit_like:
-        return f'jumped{jumped} by about the factor a unit change gives - check the format'
-    return f'jumped{jumped}; KNMI and the radar disagree, check the log'
+    return ('about the factor a unit change gives - check the format' if unit_like
+            else 'KNMI and the radar disagree, check the log')
 
 
 def check_first_step(source, resampler, config, fetch_radar=None,
-                     previous: float | None = None) -> float | None:
+                     last_passed: float | None = None) -> float | None:
     """Raise :class:`ImplausibleCycle` if step one cannot be this weather.
 
     Returns the forecast/radar ratio when there was enough rain to judge one,
     else None (no radar at all, a changed grid, or a dry radar that passed).
     ``fetch_radar(reference_time, target_grid)`` returns ``(valid_time,
     mm/h on target_grid, measured mask)`` or None; see :func:`radar_for`.
-    ``previous`` is the ratio of a recent earlier cycle, if known; it only
-    changes the wording of a refusal (see :func:`explain`).
+    ``last_passed`` is the ratio of the last cycle that passed, from the last
+    hour, if known; outside 0.25-4x it decides between a drift and a jump (see
+    :func:`judge`). Without it, the plain 0.25-4x rule applies.
     """
     found = radar_for(source, resampler, config, fetch_radar)
     if found is None:
@@ -195,9 +220,20 @@ def check_first_step(source, resampler, config, fetch_radar=None,
     ratio = float(forecast[seen].sum() / observed[seen].sum())
     log.info('plausibility: first step holds %.2fx the rain the radar saw %d min '
              'earlier (%d wet pixels, radar %s)', ratio, lead, wet_pixels, where)
-    if not 1 / MAX_RATIO <= ratio <= MAX_RATIO:
+    refusal = judge(ratio, last_passed)
+    if refusal is not None:
         raise ImplausibleCycle(
             f'radar check: the first step holds {ratio:.2f}x the rain the radar saw '
-            f'(limit {1 / MAX_RATIO:g}-{MAX_RATIO:g}x); {explain(ratio, previous)}',
-            ratio=ratio)
+            f'(normal {1 / MAX_RATIO:g}-{MAX_RATIO:g}x), {refusal}', ratio=ratio)
+    if not 1 / MAX_RATIO <= ratio <= MAX_RATIO:
+        log.warning('plausibility: %.2fx is outside %g-%gx but drifted there from %.2fx on '
+                    'the last cycle that passed; passed', ratio, 1 / MAX_RATIO, MAX_RATIO,
+                    last_passed)
     return ratio
+
+
+def verdict_for(ratio: float | None) -> str:
+    """How a cycle that was not refused is recorded: unjudged, passed or drifted."""
+    if ratio is None:
+        return 'unjudged'
+    return 'passed' if 1 / MAX_RATIO <= ratio <= MAX_RATIO else 'drifted'

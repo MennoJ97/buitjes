@@ -254,7 +254,7 @@ def build_forecast(path: str, config: Config, conditions=None, alert_runner=None
             ratio = plausibility.check_first_step(
                 source, resampler, config,
                 fetch_radar=radar_fetcher(client, config) if client is not None else None,
-                previous=gauges.recent_guard_ratio(config, source.reference_time))
+                last_passed=gauges.last_passed_ratio(config, source.reference_time))
         except plausibility.ImplausibleCycle as error:
             # Kept, and KNMI's first hour parked for the gauges, *because* it
             # is refused: the guard judges by the radar, and the radar can be
@@ -264,7 +264,7 @@ def build_forecast(path: str, config: Config, conditions=None, alert_runner=None
             gauges.remember_knmi(config, source, resampler)
             raise
         gauges.record_guard(config, source.reference_time,
-                            'unjudged' if ratio is None else 'passed', ratio)
+                            plausibility.verdict_for(ratio), ratio)
         gauges.remember_knmi(config, source, resampler)
         return build_from_source(source, config, conditions, alert_runner)
 

@@ -321,10 +321,22 @@ with tempfile.TemporaryDirectory() as scratch:
         check('a broken file or missing frames are shrugged off', False, error)
 
     off = SimpleNamespace(**{**vars(config), 'gauges': 0})
-    gauges.record_guard(off, REF, 'passed', 1.0)
+    gauges.remember_knmi(off, FakeSource({'06269': 0.5}), RESAMPLER)
     with closing(gauges.connect(config)) as db:
-        check('GAUGES=0 switches every record off',
-              db.execute('SELECT COUNT(*) FROM guard_checks').fetchone()[0] == 0)
+        check('GAUGES=0 switches the gauge records off',
+              db.execute('SELECT COUNT(*) FROM gauge_pending').fetchone()[0] == 0)
+    # ...but not the guard's memory, which decides drift from jump.
+    gauges.record_guard(off, REF, 'passed', 1.3)
+    gauges.record_guard(off, REF + 300, 'drifted', 4.6)
+    gauges.record_guard(off, REF + 600, 'refused', 12.0)
+    check('the guard remembers the last cycle it let through, gauges or not',
+          gauges.last_passed_ratio(off, REF + 900) == 4.6)
+    check('a refused cycle is never what a drift is measured against',
+          gauges.last_passed_ratio(off, REF + 650) == 4.6)
+    check('nor anything older than an hour', gauges.last_passed_ratio(off, REF + 4000) is None)
+    nowhere = SimpleNamespace(**{**vars(config), 'verify_dir': ''})
+    check('with no verification store there is no memory, so the old rule holds',
+          gauges.last_passed_ratio(nowhere, REF + 900) is None)
 
     # A forecast parked on another grid is dropped, not scored on the wrong pixels.
     with closing(gauges.connect(config)) as db, db:

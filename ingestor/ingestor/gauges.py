@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS guard_checks (
     reference_time INTEGER PRIMARY KEY,
     checked_at     INTEGER NOT NULL,
     ratio          REAL,              -- first step / radar; NULL when not judged
-    verdict        TEXT NOT NULL,     -- passed, refused, unjudged (no radar / dry)
+    verdict        TEXT NOT NULL,     -- passed, drifted, refused, unjudged
     detail         TEXT
 ) WITHOUT ROWID;
 """
@@ -309,8 +309,12 @@ def remember_knmi(config, source, resampler) -> None:
 
 
 def record_guard(config, reference_time: int, verdict: str, ratio=None, detail=None) -> None:
-    """One guard verdict. Never raises."""
-    if not enabled(config):
+    """One guard verdict. Never raises.
+
+    Kept whenever there is a verification store, gauges or not: the guard reads
+    its last passed ratio back from here (:func:`last_passed_ratio`).
+    """
+    if not getattr(config, 'verify_dir', ''):
         return
     try:
         with closing(connect(config)) as db, db:
@@ -321,19 +325,22 @@ def record_guard(config, reference_time: int, verdict: str, ratio=None, detail=N
         log.warning('gauges: could not record the guard verdict (%s)', error)
 
 
-def recent_guard_ratio(config, reference_time: int, within: int = 1200):
-    """The newest judged ratio from the 20 minutes before ``reference_time``.
+def last_passed_ratio(config, reference_time: int, within: int = 3600):
+    """The ratio of the newest cycle the guard let through, from the last hour.
 
-    Read from ``guard_checks`` so it survives a restart; None when there is
-    none, or when gauges are off (the record is theirs). Never raises.
+    What :func:`ingestor.plausibility.judge` measures a drift against: passed
+    or drifted, never refused. Needs only the verification store, not the
+    gauges - the guard's memory should not depend on whether gauges are on.
+    None when there is none, or nowhere to keep it. Never raises.
     """
-    if not enabled(config):
+    if not getattr(config, 'verify_dir', ''):
         return None
     try:
         with closing(connect(config)) as db:
             row = db.execute(
                 'SELECT ratio FROM guard_checks WHERE reference_time < ? '
                 'AND reference_time >= ? AND ratio IS NOT NULL '
+                "AND verdict IN ('passed', 'drifted') "
                 'ORDER BY reference_time DESC LIMIT 1',
                 (int(reference_time), int(reference_time) - within)).fetchone()
     except sqlite3.Error:
@@ -504,6 +511,7 @@ def report(db, start: int, end: int, out) -> None:
         ('published primary', "s.kind = 'published' AND c.fallback = 0"),
         ('published stand-in', "s.kind = 'published' AND c.fallback = 1"),
         ('knmi raw, guard passed', "s.kind = 'knmi' AND g.verdict = 'passed'"),
+        ('knmi raw, passed on drift', "s.kind = 'knmi' AND g.verdict = 'drifted'"),
         ('knmi raw, guard refused', "s.kind = 'knmi' AND g.verdict = 'refused'"),
     ]
     for label, where in groups:

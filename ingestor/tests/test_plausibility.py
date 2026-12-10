@@ -72,10 +72,11 @@ def radar(frame_dir, field=TRUTH, valid_time=REF, measured=None):
         handle.write(encode_frame(values, 100.0, measured))
 
 
-def verdict(frame_dir, field, fetch_radar=None):
+def verdict(frame_dir, field, fetch_radar=None, last_passed=None):
     config = SimpleNamespace(frame_dir=frame_dir, max_precip=100.0)
     try:
-        return p.check_first_step(FakeSource(field), RESAMPLER, config, fetch_radar), None
+        return p.check_first_step(FakeSource(field), RESAMPLER, config, fetch_radar,
+                                  last_passed=last_passed), None
     except p.ImplausibleCycle as error:
         return None, str(error)
 
@@ -238,25 +239,47 @@ with tempfile.TemporaryDirectory() as frame_dir:
 
 
 
-print('saying why a cycle is out of range')
-drift = p.explain(5.41, 4.85)
-check('a ratio that crept up is called a disagreement, not a unit change',
-      'not a unit change' in drift and '4.85x' in drift, drift)
-jump = p.explain(12.3, 1.4)
-check('a jump to about 12x points at the format', 'unit change' in jump
-      and 'not a unit change' not in jump and 'check the format' in jump, jump)
-tenth = p.explain(0.09, 1.1)
-check('so does a jump to about a twelfth', 'check the format' in tenth, tenth)
-odd = p.explain(4.6, 1.2)
+print('drift is let through, a jump is not')
+# 2026-12-09, in the order it happened: the ratio crept from 3.7x to 9x and
+# every cycle past 4x was refused, while the rain gauges sided with KNMI.
+evening = [3.47, 3.74, 4.85, 5.41, 6.01, 6.61, 7.28, 7.62, 8.64, 9.02, 9.12, 8.22, 7.77]
+last, refused = None, []
+for ratio in evening:
+    if p.judge(ratio, last) is None:
+        last = ratio
+    else:
+        refused.append(ratio)
+check('the evening of 12-09 passes cycle by cycle, as a drift', refused == [], refused)
+check('a jump to 12x from a normal cycle is refused',
+      p.judge(12.3, 1.4) is not None and 'check the format' in p.judge(12.3, 1.4))
+check('and so is a jump to a twelfth', p.judge(0.09, 1.1) is not None
+      and 'check the format' in p.judge(0.09, 1.1))
 check('a jump of another size says they disagree, not which way to look',
-      'unit change' not in odd and 'disagree' in odd, odd)
-check('with no earlier cycle a 12x jump still points at the format',
-      'check the format' in p.explain(11.0, None))
+      'unit change' not in p.judge(4.6, 1.2) and 'disagree' in p.judge(4.6, 1.2))
+check('drifting down is let through too', p.judge(0.2, 0.3) is None)
+# After a real unit change every cycle is 12x: steady next to the one before,
+# but 12x away from the last cycle that passed, so it stays refused.
+check('a unit change that stays is not mistaken for a drift',
+      all(p.judge(r, 1.1) is not None for r in (12.1, 12.4, 11.9)))
+check('with no passed cycle to compare with, the old 0.25-4x rule holds',
+      p.judge(5.0, None) is not None and 'no cycle passed' in p.judge(5.0, None))
+check('beyond the hard limit even a slow drift is refused',
+      p.judge(21.0, 19.0) is not None and 'hard limit' in p.judge(21.0, 19.0))
+check('inside 0.25-4x nothing changes', p.judge(3.9, None) is None and p.judge(0.3, None) is None)
+check('the verdicts are recorded apart',
+      (p.verdict_for(1.2), p.verdict_for(7.0), p.verdict_for(None))
+      == ('passed', 'drifted', 'unjudged'))
 with tempfile.TemporaryDirectory() as frame_dir:
     radar(frame_dir)
+    ratio, error = verdict(frame_dir, TRUTH * 6, last_passed=3.9)
+    check('a real cycle 6x the radar, after one at 3.9x, is published',
+          error is None and ratio is not None and 5.5 < ratio < 6.5, (ratio, error))
+    ratio, error = verdict(frame_dir, TRUTH * 12, last_passed=1.0)
+    check('a real cycle 12x the radar after one at 1x is refused, and says why',
+          error is not None and 'jumped from 1.00x' in error and 'check the format' in error, error)
     _, error = verdict(frame_dir, TRUTH * 12)
-    check('a refusal no longer always says "most likely a unit change"',
-          error is not None and 'most likely' not in error and 'check the format' in error, error)
+    check('without a passed cycle, 12x is refused as before',
+          error is not None and 'no cycle passed' in error, error)
 
 print()
 if failures:
