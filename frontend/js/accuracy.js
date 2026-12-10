@@ -29,7 +29,20 @@ const SERIES = {
     persistence5: {
         label: 'Persistence, 5 km', short: 'Persist. 5 km', cls: 'acc-s-baseline', dashed: true, fine: true,
     },
+    // Against the rain gauges. The radar gets the neutral dashed line, as
+    // persistence does: both are the radar, and blue stays the forecast.
+    gaugeForecast: { label: 'Forecast', cls: 'acc-s-forecast' },
+    gaugeRadar: { label: 'Radar', cls: 'acc-s-baseline', dashed: true },
 };
+
+/** Fewer wet gauge readings than this in a day, and its ratio is left out. */
+const GAUGE_MIN_WET = 10;
+/** The gauge charts stop here; a drizzle day can read 10x, and the tooltip says so. */
+const GAUGE_Y_CAP = 2;
+
+/** A y axis with room above 1 (the right amount) but no further than the cap. */
+const gaugeTop = (values) => Math.min(GAUGE_Y_CAP,
+    Math.max(1.25, ...values.filter((value) => value != null)));
 
 function swatchClass(meta) {
     return `acc-swatch ${meta.cls}${meta.dashed ? ' acc-swatch--dashed' : ''}${meta.fine ? ' acc-swatch--fine' : ''}`;
@@ -116,14 +129,95 @@ function stats(data) {
     const bias = hour.bias == null ? '–'
         : hour.bias >= 1 ? `${Math.round((hour.bias - 1) * 100)}% too much`
             : `${Math.round((1 - hour.bias) * 100)}% too little`;
+    const radar = data.gauges?.radar;
     return [
         ['Useful up to', data.useful_to ? formatLead(data.useful_to) : '–', 'FSS 25 km ≥ 0.5'],
         ['Beats persistence', beats == null ? '–' : `from ${formatLead(beats)}`, 'FSS 25 km'],
         ['Rain area, +1 h', bias, 'bias at 1 mm/h'],
         ['Above High, +1 h', percent(hour.above_p90), 'honest band: 10%'],
+        ...(radar?.bias != null ? [['Radar vs gauges', `${Math.round(radar.bias * 100)}% of the rain`,
+            'rain the gauges caught']] : []),
         ['Forecasts scored', data.cycles.toLocaleString('en-GB'),
             `cycles since ${formatDate(new Date(data.from * 1000).toISOString().slice(0, 10))}`],
     ];
+}
+
+/** Summed buckets' rain amount ratio, value / gauge, or null. */
+export function gaugeRatio(rows) {
+    const gauge = rows.reduce((sum, row) => sum + (row?.sum_gauge || 0), 0);
+    const value = rows.reduce((sum, row) => sum + (row?.sum_value || 0), 0);
+    return gauge > 0 ? value / gauge : null;
+}
+
+const asShare = (value) => (value == null ? '–' : `${Math.round(value * 100)}%`);
+
+export function gaugeSentence(gauges) {
+    const since = formatDate(new Date(gauges.from * 1000).toISOString().slice(0, 10));
+    const radar = gauges.radar;
+    const near = gaugeRatio(gauges.leads.filter((row) => row.lead <= 30));
+    const far = gaugeRatio(gauges.leads.filter((row) => row.lead > 60));
+    const parts = [`Since ${since}, the radar measured ${asShare(radar.bias)} of the rain the gauges caught`
+        + ` and saw rain at ${asShare(radar.pod)} of the wet readings.`];
+    if (near != null) {
+        parts.push(`The map showed ${asShare(near)} of it up to half an hour ahead`
+            + (far != null ? `, and ${asShare(far)} one to two hours ahead.` : '.'));
+    }
+    return parts.join(' ');
+}
+
+function drawGauges(gauges) {
+    const card = document.getElementById('acc-gauges-card');
+    card.hidden = !gauges;
+    if (!gauges) return;
+    document.getElementById('acc-gauge-text').textContent = gaugeSentence(gauges);
+    const ratio = (v) => (v == null ? '–' : v.toFixed(2));
+
+    // The radar is a measurement, so it has one place on this axis: now, the
+    // moment it measured. The forecast's leads follow on an even time axis.
+    const leads = gauges.leads;
+    if (leads.length) {
+        const minutes = [0, ...leads.map((row) => row.lead)];
+        const xs = minutes.map((_, index) => index);
+        const label = (index) => (minutes[index] === 0 ? 'now' : `+${formatLead(minutes[index])}`);
+        lineChart(document.getElementById('chart-gauge-leads'), {
+            xs, xScale: 'linear',
+            xTicks: xs.filter((index) => minutes[index] % 30 === 0),
+            xTickLabel: (index) => (minutes[index] === 0 ? 'now' : formatLead(minutes[index])),
+            tipTitle: (index) => (minutes[index] === 0 ? 'Now: the radar, as measured' : label(index)),
+            yMax: gaugeTop([...leads.map((row) => row.bias), gauges.radar.bias]), yFormat: ratio,
+            series: [
+                { key: 'gaugeForecast', values: [null, ...leads.map((row) => row.bias)] },
+                { key: 'gaugeRadar', values: [gauges.radar.bias, ...leads.map(() => null)] },
+            ],
+            refs: [{ y: 1, label: 'right amount' }],
+        });
+    }
+
+    const days = gauges.daily;
+    const dayIndex = days.map((_, index) => index);
+    const every = Math.max(1, Math.ceil(days.length / 8));
+    const enough = (metrics) => (metrics && metrics.wet >= GAUGE_MIN_WET ? metrics.bias : null);
+    const dailyMap = days.map((day) => enough(day.map));
+    const dailyRadar = days.map((day) => enough(day.radar));
+    lineChart(document.getElementById('chart-gauge-daily'), {
+        xs: dayIndex, xScale: 'linear', xTicks: dayIndex.filter((index) => index % every === 0),
+        xTickLabel: (index) => formatDate(days[index].date),
+        tipTitle: (index) => `${formatDate(days[index].date, { weekday: 'short', day: 'numeric', month: 'short' })}`
+            + ` · ${days[index].radar?.wet ?? 0} wet readings`,
+        yMax: gaugeTop([...dailyMap, ...dailyRadar]), yFormat: ratio,
+        series: [
+            { key: 'gaugeForecast', values: dailyMap },
+            { key: 'gaugeRadar', values: dailyRadar },
+        ],
+        refs: [{ y: 1, label: 'right amount' }],
+    });
+
+    const line = (label, row) => [label, row.wet.toLocaleString('en-GB'), ratio(row.bias), score(row.pod),
+        score(row.far), score(row.csi), row.mae == null ? '–' : row.mae.toFixed(3)];
+    table(document.getElementById('acc-gauge-table'),
+        ['', 'Wet readings', 'Rain vs gauges', 'POD', 'FAR', 'CSI', 'MAE mm/h'],
+        [line('Radar (measured)', gauges.radar),
+            ...leads.map((row) => line(`Forecast +${formatLead(row.lead)}`, row))]);
 }
 
 // ------------------------------------------------------------ charts
@@ -425,6 +519,8 @@ function draw(data) {
             percent(row.above_p90), percent(row.below_p10),
         ]));
 
+    drawGauges(data.gauges);
+
     const card = document.getElementById('acc-months-card');
     card.hidden = data.months.length === 0;
     table(document.getElementById('acc-months'),
@@ -452,7 +548,8 @@ function summarise(data) {
     document.getElementById('acc-foot').textContent =
         `Scores ${data.cycles.toLocaleString('en-GB')} forecast cycles from `
         + `${formatDate(new Date(data.from * 1000).toISOString().slice(0, 10))} on, against KNMI's `
-        + 'real-time radar (CC BY 4.0). Rewritten every hour.'
+        + 'real-time radar' + (data.gauges ? ' and its 10-minute rain gauge data' : '')
+        + ' (CC BY 4.0). Rewritten every hour.'
         + (data.stand_in_cycles ? ` ${data.stand_in_cycles} cycles from the stand-in forecast are left out.` : '');
 }
 

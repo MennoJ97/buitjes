@@ -195,7 +195,7 @@ automatic weather stations' rain gauges (KNMI's 10-minute station data, about
 published map to +2 hours, and KNMI's raw ensemble to +1 hour are compared with
 them. KNMI's file is recorded when the radar check looks at it, so a cycle the
 check *refused* is scored as well, which is how you find out whether a refusal
-was the radar's fault. `python -m ingestor.verify --gauges` prints it. Thirty
+was the radar's fault. The accuracy page shows the radar's own score and the map's by lead time against the gauges; `python -m ingestor.verify --gauges` prints all of it, refusals included. Thirty
 points are a thin sample; read it over days, not cycles. `GAUGES=0` turns it
 off.
 

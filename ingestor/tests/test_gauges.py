@@ -237,12 +237,39 @@ with tempfile.TemporaryDirectory() as scratch:
         outside = db.execute("SELECT COUNT(*) FROM gauge_scores WHERE gauges > 3").fetchone()[0]
     check('a station outside the published grid is never compared', outside == 0)
 
+    # The accuracy page: the radar's own score, and only the primary's leads.
+    with closing(sqlite3.connect(os.path.join(config.verify_dir, 'verification.sqlite'))) as db:
+        block = gauges.summary(db, REF - 3600, REF - 3600)
+    check('the page gets the radar against the gauges',
+          block is not None and abs(block['radar']['bias'] - 0.2) < 0.02
+          and block['radar']['wet'] == 2 and block['stations'] == 3, block)
+    check('the stand-in is left out of the page, as on the rest of it',
+          block is not None and block['leads'] == [], block and block['leads'])
+    check('and every day the radar was scored is listed',
+          block is not None and len(block['daily']) == 1 and block['daily'][0]['map'] is None,
+          block and block['daily'])
+    with closing(gauges.connect(config)) as db, db:
+        db.execute('UPDATE cycles SET fallback = 0')
+        db.execute("INSERT INTO cycles VALUES (?, 0, 'x', 0, 20, 'x', 100, 0, NULL, '[]')",
+                   (REF + 300,))
+        db.execute("INSERT INTO gauge_scores VALUES ('published', ?, 15, 3, 0.7, 0.35, 0.35, "
+                   "1, 1, 0)", (REF + 300,))
+    with closing(sqlite3.connect(os.path.join(config.verify_dir, 'verification.sqlite'))) as db:
+        block = gauges.summary(db, REF - 3600, REF - 3600)
+    buckets = {row['lead']: row for row in block['leads']}
+    check('a primary cycle on :x5 counts at +15 with the +20 bucket',
+          sorted(buckets)[:2] == [10, 20] and buckets[20]['pairs'] == 6
+          and abs(buckets[20]['sum_gauge'] - 1.4) < 1e-6, buckets.get(20))
+    with closing(sqlite3.connect(':memory:')) as empty:
+        check('a database without gauge tables gives no gauge block',
+              gauges.summary(empty, 0, 0) is None)
+
     out = io.StringIO()
     with closing(sqlite3.connect(os.path.join(config.verify_dir, 'verification.sqlite'))) as db:
         gauges.report(db, REF - 3600, REF + 3 * 3600, out)
     text = out.getvalue()
     check('the report sets the refused KNMI cycles apart',
-          'knmi raw, guard refused +10-30' in text and 'published stand-in' in text, text)
+          'knmi raw, guard refused +10-30' in text and 'published primary' in text, text)
     check('the report lists the guard verdicts', 'refused 1 (7.28-7.28x)' in text, text)
 
 

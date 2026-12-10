@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark light">
     <title>Buitjes — How accurate is the forecast?</title>
-    <meta name="description" content="How well Buitjes' rain forecast for the Netherlands has matched the radar, by how far ahead it looks: scores against KNMI's measured rain, updated every hour.">
+    <meta name="description" content="How well Buitjes' rain forecast for the Netherlands has matched the radar and KNMI's rain gauges, by how far ahead it looks: scores against measured rain, updated every hour.">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="buitjes.mhjansen.nl">
     <meta property="og:title" content="Buitjes — How accurate is the forecast?">
@@ -98,6 +98,34 @@
             <p class="chart-note"><a href="#term-bias">Bias</a>: how much map area the forecast
                painted at 1 mm/h or more, against how much the radar measured. 1 is the right
                amount, 1.2 is a fifth too much.</p>
+        </section>
+
+        <section class="chart-card acc-wide" id="acc-gauges-card" hidden>
+            <div class="chart-head">
+                <h2>Checked against rain gauges</h2>
+                <span class="acc-legend" data-legend="gaugeForecast gaugeRadar"></span>
+            </div>
+            <p class="summary-text acc-gauge-lead" id="acc-gauge-text"></p>
+            <h3 class="acc-subhead">By how far ahead</h3>
+            <div class="chart acc-chart" id="chart-gauge-leads" role="img"
+                 aria-label="Rain amount the forecast showed at the rain gauges, against what the gauges caught, by lead time"></div>
+            <h3 class="acc-subhead">Day by day</h3>
+            <div class="chart acc-chart" id="chart-gauge-daily" role="img"
+                 aria-label="Rain amount the radar and the forecast showed at the rain gauges, against what they caught, per day"></div>
+            <p class="chart-note">Everything above trusts the radar. This checks the radar too, against
+               KNMI's <a href="#term-gauges">rain gauges</a>: about thirty weather stations that
+               measure the rain that actually lands. By how far ahead: the rain the forecast put on the gauges'
+               square kilometres, divided by what the gauges caught, by how far ahead it looked, with the
+               radar's own measurement at "now" for comparison. Day by day: the same per day, with the forecast up to
+               an hour ahead, leaving out days with fewer than ten wet gauge readings. Below 1 is too little rain. A day of drizzle from low cloud is where the
+               radar falls furthest short: it looks over the top of it. Thirty points are a thin
+               sample, so a single day can swing; read the run of days.</p>
+            <details class="acc-details">
+                <summary>The numbers against the gauges</summary>
+                <div class="acc-table-wrap">
+                    <table class="acc-table" id="acc-gauge-table"></table>
+                </div>
+            </details>
         </section>
 
         <section class="chart-card acc-wide">
@@ -204,9 +232,19 @@
                     measured pixel, in mm/h. Small because most of the map is dry most of the
                     time; useful for comparing lead times, not as a number on its own.</dd>
 
+                <dt id="term-gauges">Rain gauges</dt>
+                <dd>KNMI's automatic weather stations measure the rain that falls into a funnel,
+                    every ten minutes. About thirty of them stand inside the map. The radar sees
+                    rain from far away and estimates how hard it falls; a gauge measures it, but
+                    only in one spot. Each gauge is compared with the forecast and the radar on its
+                    own square kilometre, as a ten-minute average, and "wet" means any rain at all
+                    (0.1 mm/h). Gauges catch a little less than falls in strong wind, so the true
+                    shortfall of the radar is, if anything, larger than shown.</dd>
+
                 <dt id="term-scope">What is and is not counted</dt>
-                <dd>The whole map, as published, against KNMI's real-time radar. Pixels the radar
-                    could not see are left out on both sides rather than counted as dry. Cycles
+                <dd>The whole map, as published, against KNMI's real-time radar, and at the rain
+                    gauges against the gauges. Pixels the radar could not see are left out on both
+                    sides rather than counted as dry. Cycles
                     from the stand-in forecast, used while KNMI's main product is unavailable,
                     are left out of every number here.</dd>
             </dl>

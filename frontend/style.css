@@ -1797,6 +1797,7 @@ body.page-accuracy {
 .acc-stat-note { display: block; margin-top: 1px; font-size: 0.66rem; color: var(--muted-dim); }
 
 .page-accuracy .chart-card > .acc-chart { min-height: 200px; }
+.acc-subhead { margin: 12px 0 0; font-size: 0.78rem; font-weight: 600; color: var(--muted); }
 .page-accuracy .chart-card > .acc-chart--short { flex: 0 0 auto; min-height: 110px; margin-top: 6px; }
 
 .acc-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }

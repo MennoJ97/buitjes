@@ -200,6 +200,8 @@ def test_pairing_and_retention():
         check('the summary has a day and a month',
               len(document['daily']) == 1 and len(document['months']) == 1, document)
         check('the summary leaves the locations out', 'utrecht' not in json.dumps(document))
+        check('with no gauges scored there is no gauge block, and nothing breaks',
+              'gauges' not in document, list(document))
         check('the summary is published once, then not again within the hour',
               v.publish_summary(cfg, now=REF + 3600)
               and os.path.exists(os.path.join(frames, v.SUMMARY_NAME))

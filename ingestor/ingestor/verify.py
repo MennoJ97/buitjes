@@ -1115,6 +1115,8 @@ def summary(directory: str, now: float | None = None) -> dict | None:
         months = _field_buckets(db, 0, end, primary,
                                 group="strftime('%Y-%m', f.reference_time, 'unixepoch', "
                                       "'localtime')")
+        from . import gauges  # late: gauges imports this module's connect
+        gauge_block = gauges.summary(db, since, daily_since)
 
     def at(buckets, lead):
         return _metrics(buckets[lead]) if lead in buckets else None
@@ -1152,6 +1154,9 @@ def summary(directory: str, now: float | None = None) -> dict | None:
             'h3': at(buckets, 180),
             'useful_to': _useful_to(buckets),
         } for month, buckets in sorted(months.items())],
+        # The radar itself, and the map, against KNMI's rain gauges: see
+        # ingestor.gauges. Absent until the first gauge window is scored.
+        **({'gauges': gauge_block} if gauge_block else {}),
     }
 
 

@@ -524,3 +524,84 @@ def report(db, start: int, end: int, out) -> None:
         out.write('  guard: ' + ', '.join(
             f'{v} {n}' + (f' ({lo:.2f}-{hi:.2f}x)' if lo is not None else '')
             for v, n, lo, hi in verdicts) + '\n')
+
+
+# ------------------------------------------------------------------ accuracy page
+
+#: The map's leads are grouped into 10-minute buckets for the page. A cycle on
+#: :x5 is compared at +15, +25 ...; those count with the next bucket up, so
+#: "+20 min" on the page means "15 to 20 minutes ahead".
+PAGE_BUCKET_MIN = 10
+
+_SUMS = ('COUNT(*), COALESCE(SUM(s.gauges), 0), COALESCE(SUM(s.sum_gauge), 0), '
+         'COALESCE(SUM(s.sum_value), 0), COALESCE(SUM(s.sum_abs_error), 0), '
+         'COALESCE(SUM(s.hits), 0), COALESCE(SUM(s.misses), 0), '
+         'COALESCE(SUM(s.false_alarms), 0)')
+
+
+def page_metrics(rows, pairs, sum_gauge, sum_value, abs_error, hits, misses, false_alarms):
+    """The page's numbers for summed gauge rows; None where undefined."""
+    def ratio(top, bottom):
+        return round(top / bottom, 4) if bottom else None
+    return {
+        'pairs': int(pairs),
+        'wet': int(hits + misses),
+        # The sums behind bias, so the page can add buckets up correctly.
+        'sum_gauge': round(float(sum_gauge), 2),
+        'sum_value': round(float(sum_value), 2),
+        # Rain amount, not area: summed rate over the gauges, forecast / gauge.
+        'bias': ratio(sum_value, sum_gauge),
+        'pod': ratio(hits, hits + misses),
+        'far': ratio(false_alarms, hits + false_alarms),
+        'csi': ratio(hits, hits + misses + false_alarms),
+        'mae': ratio(abs_error, pairs),
+    }
+
+
+def summary(db, since: int, daily_since: int) -> dict | None:
+    """The gauge block of ``accuracy.json``, or None with nothing to show.
+
+    The radar against the gauges, and the published primary by lead time - the
+    same product the rest of the page scores; the stand-in is left out there,
+    so it is left out here. Days are local dates, like the page's other daily
+    chart. Read-only: a database from before the gauge tables simply has none.
+    """
+    try:
+        radar = db.execute(
+            f"SELECT {_SUMS} FROM gauge_scores s WHERE s.kind = 'radar' "
+            'AND s.reference_time >= ?', (since,)).fetchone()
+        if not radar[0]:
+            return None
+        leads = db.execute(
+            f'SELECT ((s.lead_min + {PAGE_BUCKET_MIN - 1}) / {PAGE_BUCKET_MIN}) '
+            f'* {PAGE_BUCKET_MIN} AS bucket, {_SUMS} FROM gauge_scores s '
+            'JOIN cycles c USING (reference_time) '
+            "WHERE s.kind = 'published' AND c.fallback = 0 AND s.reference_time >= ? "
+            'GROUP BY bucket ORDER BY bucket', (since,)).fetchall()
+        day = "strftime('%Y-%m-%d', s.reference_time + s.lead_min * 60, 'unixepoch', 'localtime')"
+        radar_days = {row[0]: row[1:] for row in db.execute(
+            f"SELECT {day}, {_SUMS} FROM gauge_scores s WHERE s.kind = 'radar' "
+            'AND s.reference_time >= ? GROUP BY 1', (daily_since,))}
+        map_days = {row[0]: row[1:] for row in db.execute(
+            f'SELECT {day}, {_SUMS} FROM gauge_scores s JOIN cycles c USING (reference_time) '
+            "WHERE s.kind = 'published' AND c.fallback = 0 AND s.lead_min <= 60 "
+            'AND s.reference_time >= ? GROUP BY 1', (daily_since,))}
+        stations = db.execute('SELECT COUNT(DISTINCT station) FROM gauge_observed '
+                              'WHERE valid_time >= ? AND radar IS NOT NULL AND radar >= 0',
+                              (since,)).fetchone()[0]
+        first = db.execute("SELECT MIN(reference_time) FROM gauge_scores WHERE kind = 'radar'"
+                           ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return None  # no gauge tables in this database
+    return {
+        'from': first,
+        'stations': stations,
+        'wet_mm_h': WET_MM_H,
+        'radar': page_metrics(*radar),
+        'leads': [{'lead': bucket, **page_metrics(*row)} for bucket, *row in leads],
+        'daily': [{
+            'date': date,
+            'radar': page_metrics(*radar_days[date]) if date in radar_days else None,
+            'map': page_metrics(*map_days[date]) if date in map_days else None,
+        } for date in sorted(set(radar_days) | set(map_days))],
+    }
