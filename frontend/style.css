@@ -1256,12 +1256,42 @@ body.map-light { --panel: var(--panel-over-light-map); }
     .popover--info { width: min(320px, calc(100vw - 24px)); }
 }
 
-/* The full bar -- "mhjansen.nl / buitjes", the time and four round buttons --
-   needs about 440px, more than any phone held upright. The way home goes first:
-   it is the quietest part of the line, the name and every control stay, and
-   without it the bar fits a 375px phone with room for the stale dot. */
+/* The full bar -- "<home> / buitjes", the time and four round buttons --
+   needs about 440px even with a short home label, more than any phone held
+   upright. The way home shrinks first: it is the quietest part of the line, and
+   as a back chevron it costs ~20px whatever SITE_HOME_LABEL says, so the bar
+   fits a 375px phone with room for the stale dot. Hiding it outright fitted
+   too, but left no way back up from here.
+ *
+ * The label stays in the anchor at font-size 0, so the accessible name is still
+ * SITE_HOME_LABEL; the chevron is drawn with borders and says nothing to a screen
+ * reader. Borders take no text-shadow, so drop-shadow carries the same glow and
+ * flips with it over a light basemap. The anchor reaches out to the screen edge
+ * and down to the buttons' 36px, so the tap target is more than the glyph. */
 @media (max-width: 480px) {
-    .topbar .brand-home { display: none; }
+    .topbar .brand-home { align-items: center; gap: 0; }
+    .topbar .brand-sep { display: none; }
+    .topbar .brand-home a {
+        display: inline-flex;
+        align-items: center;
+        height: 36px;
+        padding: 0 4px 0 12px;
+        margin-left: -12px;
+        font-size: 0;
+        filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.7));
+    }
+    body.map-light .topbar .brand-home a {
+        filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.95));
+    }
+    .topbar .brand-home a::before {
+        content: "";
+        width: 8px;
+        height: 8px;
+        margin-left: 3px;
+        border-left: 2px solid currentColor;
+        border-bottom: 2px solid currentColor;
+        transform: rotate(45deg);
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
