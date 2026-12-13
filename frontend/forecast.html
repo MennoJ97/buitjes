@@ -18,11 +18,15 @@
          web/landing/make-og.py in the compose repo: never the apex card, whose wordmark
          reads mhjansen.nl, so a link here would preview as the apex site. -->
     <meta property="og:type" content="website">
-    <meta property="og:site_name" content="buitjes.mhjansen.nl">
+    <!--#if PUBLIC_URL-->
+    <meta property="og:site_name" content="{{PUBLIC_HOST}}">
+    <!--#endif-->
     <meta property="og:title" content="Buitjes — Forecast detail">
     <meta property="og:description" content="Rain radar and a two-hour precipitation forecast for the Netherlands.">
-    <meta property="og:url" content="https://buitjes.mhjansen.nl/forecast.html">
-    <meta property="og:image" content="https://buitjes.mhjansen.nl/og.png">
+    <!--#if PUBLIC_URL-->
+    <meta property="og:url" content="{{PUBLIC_URL}}/forecast.html">
+    <meta property="og:image" content="{{PUBLIC_URL}}/og.png">
+    <!--#endif-->
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta property="og:image:alt" content="buitjes — rain radar">
@@ -39,8 +43,10 @@
     <!-- Umami, as on index.html. exclude-search keeps ?lat=&lon= and ?location=
          out of what it sends; the location picker rewrites them with replaceState,
          which the tracker would otherwise also count as page views. -->
-    <script defer src="/_u/script.js" data-website-id="5db1bbe6-77d1-4e22-93b8-75728d1d619f"
-            data-domains="buitjes.mhjansen.nl" data-do-not-track="true" data-performance="true" data-exclude-search="true"></script>
+    <!--#if PUBLIC_URL UMAMI_WEBSITE_ID-->
+    <script defer src="{{UMAMI_SCRIPT_URL}}" data-website-id="{{UMAMI_WEBSITE_ID}}"
+            data-domains="{{PUBLIC_HOST}}" data-do-not-track="true" data-performance="true" data-exclude-search="true"></script>
+    <!--#endif-->
 </head>
 <body class="page-forecast">
     <div class="banner" id="banner" role="alert" hidden>

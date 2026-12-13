@@ -7,7 +7,12 @@
     <!-- Indexed on purpose since 2026-10-16; see robots.txt. The description is
          what a search result shows under the title. -->
     <meta name="description" content="Rain radar and a two-hour precipitation forecast for the Netherlands, from KNMI radar data.">
-    <link rel="canonical" href="https://buitjes.mhjansen.nl/">
+    <!-- The #if regions on this page are filled in by the server from PUBLIC_URL
+         and UMAMI_WEBSITE_ID in .env, and left out when those are unset: see
+         backend/src/page.rs. -->
+    <!--#if PUBLIC_URL-->
+    <link rel="canonical" href="{{PUBLIC_URL}}/">
+    <!--#endif-->
     <!-- Only the map page, and only because OpenStreetMap's tile servers reject
          requests with no Referer. A reverse proxy sending Referrer-Policy:
          same-origin — a reasonable default, and what this runs behind — strips
@@ -21,11 +26,15 @@
          web/landing/make-og.py in the compose repo: never the apex card, whose wordmark
          reads mhjansen.nl, so a link here would preview as the apex site. -->
     <meta property="og:type" content="website">
-    <meta property="og:site_name" content="buitjes.mhjansen.nl">
+    <!--#if PUBLIC_URL-->
+    <meta property="og:site_name" content="{{PUBLIC_HOST}}">
+    <!--#endif-->
     <meta property="og:title" content="Buitjes — Precipitation radar">
     <meta property="og:description" content="Rain radar and a two-hour precipitation forecast for the Netherlands.">
-    <meta property="og:url" content="https://buitjes.mhjansen.nl/">
-    <meta property="og:image" content="https://buitjes.mhjansen.nl/og.png">
+    <!--#if PUBLIC_URL-->
+    <meta property="og:url" content="{{PUBLIC_URL}}/">
+    <meta property="og:image" content="{{PUBLIC_URL}}/og.png">
+    <!--#endif-->
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
     <meta property="og:image:alt" content="buitjes — rain radar">
@@ -39,20 +48,25 @@
     <!-- Before anything is drawn: applies a saved light/dark choice (the
          switch in the top bar), so the page never flashes the other theme. -->
     <script src="js/family.js"></script>
-    <!-- Umami, from this host's own /_u/ (the analytics stack in the compose repo),
-         so script-src and connect-src 'self' already allow it. No cookies, no
-         stored IP. exclude-search is not optional here: the query carries
-         ?lat=&lon= and ?key=, and the tracker would send the URL as-is. -->
-    <script defer src="/_u/script.js" data-website-id="5db1bbe6-77d1-4e22-93b8-75728d1d619f"
-            data-domains="buitjes.mhjansen.nl" data-do-not-track="true" data-performance="true" data-exclude-search="true"></script>
+    <!-- Umami, from this host's own /_u/ by default (UMAMI_SCRIPT_URL; a reverse
+         proxy forwards it to Umami), so script-src and connect-src 'self'
+         already allow it. No cookies, no stored IP. exclude-search is not
+         optional here: the query carries ?lat=&lon= and ?key=, and the tracker
+         would send the URL as-is. -->
+    <!--#if PUBLIC_URL UMAMI_WEBSITE_ID-->
+    <script defer src="{{UMAMI_SCRIPT_URL}}" data-website-id="{{UMAMI_WEBSITE_ID}}"
+            data-domains="{{PUBLIC_HOST}}" data-do-not-track="true" data-performance="true" data-exclude-search="true"></script>
+    <!--#endif-->
     <!-- Tells search engines the site's name (shown above the result instead of the
          bare host) and what it is. A data block, not a script: CSP script-src does
          not apply to it. -->
+    <!--#if PUBLIC_URL-->
     <script type="application/ld+json">
     {"@context": "https://schema.org", "@type": "WebSite", "name": "Buitjes",
-     "url": "https://buitjes.mhjansen.nl/", "inLanguage": "en",
+     "url": "{{PUBLIC_URL}}/", "inLanguage": "en",
      "description": "Rain radar and a two-hour precipitation forecast for the Netherlands."}
     </script>
+    <!--#endif-->
 </head>
 <body>
     <svg class="icon-sprite" aria-hidden="true" focusable="false">

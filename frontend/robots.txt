@@ -30,4 +30,8 @@ Disallow: /*?key=
 Disallow: /*&key=
 Allow: /
 
-Sitemap: https://buitjes.mhjansen.nl/sitemap.xml
+# The server writes the address in from PUBLIC_URL (see backend/src/page.rs),
+# and leaves this line out when that is unset: a Sitemap must be absolute.
+<!--#if PUBLIC_URL-->
+Sitemap: {{PUBLIC_URL}}/sitemap.xml
+<!--#endif-->

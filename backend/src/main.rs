@@ -20,6 +20,7 @@ use tower_http::{
 };
 use tracing::{error, info, warn, Level};
 
+mod page;
 mod point;
 
 /// Frames and the manifest are produced by the ingestor sidecar and shared
@@ -390,10 +391,190 @@ async fn require_api_key(
 /// so the file stays cached and the usual request is a conditional one that
 /// `ServeDir` answers with an empty 304. The frames keep their own long-lived
 /// immutable caching — they are named by timestamp and never change.
-fn static_files() -> Router {
+///
+/// The HTML pages, robots.txt and sitemap.xml also pass through `render_page`,
+/// which writes this deployment's address into them; see `page.rs`.
+fn static_files(pages: Arc<Pages>) -> Router {
     Router::new()
         .fallback_service(ServeDir::new("frontend"))
+        .layer(axum::middleware::from_fn_with_state(pages, render_page))
         .layer(axum::middleware::from_fn(revalidate))
+}
+
+/// What `render_page` needs: the values it writes in, and when this process
+/// started — the moment those values took effect.
+struct Pages {
+    vars: page::Vars,
+    started: SystemTime,
+}
+
+impl Pages {
+    fn from_env() -> Self {
+        // Whole seconds, as an HTTP date carries no more, and rounded down so
+        // `Last-Modified` is never in the future.
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        Self {
+            vars: page::Vars::from_env(),
+            started: UNIX_EPOCH + Duration::from_secs(now),
+        }
+    }
+}
+
+/// The pages are small and written by hand; anything near this is not one.
+const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Run a page through `page::render` on its way out: the HTML pages, and the
+/// two files crawlers read that must name the site absolutely.
+///
+/// Per request rather than once at startup so the dev overlay, which
+/// bind-mounts `frontend/` over the baked-in copy, still shows an edited page
+/// on reload. A page is a few tens of kilobytes; the read was happening anyway.
+///
+/// The one thing this has to take over from `ServeDir` is revalidation. Its
+/// `Last-Modified` is the file's, and the file does not change when the
+/// environment does: a browser asking `If-Modified-Since` after `PUBLIC_URL`
+/// was set would be told 304 and keep the page without the tags. So the
+/// conditional headers are taken off the request and answered here, against
+/// two validators that do move with the environment:
+///
+/// - an `ETag` of the rendered bytes, and
+/// - a `Last-Modified` of the file's date or this process's start, whichever
+///   is later. The environment is read once at startup, so a page cannot
+///   change without one of the two moving.
+///
+/// Both, because Cloudflare drops the `ETag` from any HTML it adds its own
+/// script to, and keeps `Last-Modified`: with the tag alone, every public
+/// visit downloads the whole page again. When a request carries both, the tag
+/// decides, as RFC 9110 says. `Range` goes too: a partial response would be a
+/// slice of the unrendered file.
+///
+/// A `HEAD` is answered from a rendered `GET`: `ServeDir` sends no body for
+/// one, and its length and tag must be those of the page a `GET` would get.
+async fn render_page(
+    State(pages): State<Arc<Pages>>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !is_templated_path(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let head = request.method() == Method::HEAD;
+    if head {
+        *request.method_mut() = Method::GET;
+    }
+    let headers = request.headers_mut();
+    let if_none_match = headers.remove(header::IF_NONE_MATCH);
+    let if_modified_since = headers.remove(header::IF_MODIFIED_SINCE);
+    headers.remove(header::RANGE);
+
+    let response = next.run(request).await;
+    let is_text = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            ["text/html", "text/plain", "text/xml", "application/xml"]
+                .iter()
+                .any(|kind| value.starts_with(kind))
+        });
+    if response.status() != StatusCode::OK || !is_text {
+        return response;
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let bytes = match axum::body::to_bytes(body, MAX_PAGE_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            error!("could not read a page to render it: {error}");
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    };
+    let rendered = page::render(&String::from_utf8_lossy(&bytes), &pages.vars);
+    let etag = page_etag(&rendered);
+    let last_modified = page_last_modified(
+        parts
+            .headers
+            .get(header::LAST_MODIFIED)
+            .and_then(|value| value.to_str().ok()),
+        pages.started,
+    );
+
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.remove(header::ACCEPT_RANGES);
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        parts.headers.insert(header::ETAG, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&http_date(last_modified)) {
+        parts.headers.insert(header::LAST_MODIFIED, value);
+    }
+    let header_text = |value: &Option<HeaderValue>| {
+        value.as_ref().and_then(|value| value.to_str().ok()).map(str::to_owned)
+    };
+    let unchanged = match (header_text(&if_none_match), header_text(&if_modified_since)) {
+        (Some(tags), _) => etag_matches(&tags, &etag),
+        (None, Some(since)) => not_modified_since(&since, last_modified),
+        (None, None) => false,
+    };
+    if unchanged {
+        parts.status = StatusCode::NOT_MODIFIED;
+        return Response::from_parts(parts, axum::body::Body::empty());
+    }
+    if head {
+        parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(rendered.len()));
+        return Response::from_parts(parts, axum::body::Body::empty());
+    }
+    Response::from_parts(parts, axum::body::Body::from(rendered))
+}
+
+/// Which requests may carry markers. Everything else — scripts, styles, images,
+/// the vendored map library — goes straight through `ServeDir`, untouched.
+fn is_templated_path(path: &str) -> bool {
+    path.ends_with('/') || path.ends_with(".html") || path == "/robots.txt" || path == "/sitemap.xml"
+}
+
+/// A strong validator for a rendered page. Not a security boundary — it only
+/// has to change when the bytes do — so the standard library's hasher does.
+fn page_etag(body: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut hasher);
+    format!("\"{:016x}\"", hasher.finish())
+}
+
+/// The later of the file's own `Last-Modified` and the process start. A file
+/// date that does not parse counts as no date: the start time still moves
+/// whenever the configuration can have.
+fn page_last_modified(file: Option<&str>, started: SystemTime) -> SystemTime {
+    file.and_then(parse_http_date)
+        .map_or(started, |file| file.max(started))
+}
+
+fn http_date(time: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(time)
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string()
+}
+
+fn parse_http_date(text: &str) -> Option<SystemTime> {
+    chrono::DateTime::parse_from_rfc2822(text.trim())
+        .ok()
+        .map(SystemTime::from)
+}
+
+/// Whether a copy dated `since` is still current. An unreadable date is a
+/// miss — sending the page again is always safe, a wrong 304 is not.
+fn not_modified_since(since: &str, last_modified: SystemTime) -> bool {
+    parse_http_date(since).is_some_and(|since| last_modified <= since)
+}
+
+/// `If-None-Match` is a list, and a browser may send a weak form of the tag.
+fn etag_matches(if_none_match: &str, etag: &str) -> bool {
+    if_none_match.split(',').map(str::trim).any(|candidate| {
+        candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
+    })
 }
 
 async fn revalidate(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
@@ -510,6 +691,8 @@ async fn main() {
         );
     }
 
+    let pages = Arc::new(Pages::from_env());
+
     let served = Router::new()
         .route("/api/config", get(serve_manifest))
         .route("/api/frames/:file", get(serve_frame))
@@ -518,7 +701,7 @@ async fn main() {
         .route("/api/current/:name", get(serve_current))
         .route("/api/conditions", get(serve_conditions))
         .route("/api/accuracy", get(serve_accuracy))
-        .fallback_service(static_files())
+        .fallback_service(static_files(pages))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_api_key,
@@ -1298,8 +1481,9 @@ async fn serve_conditions(
 #[cfg(test)]
 mod tests {
     use super::{
-        domain_from_manifest, freshness, is_valid_frame_name, is_valid_point_name, liveness,
-        site_home, with_site, Duration, Instant, StatusCode, TokenBucket,
+        domain_from_manifest, etag_matches, freshness, http_date, is_templated_path,
+        not_modified_since, page_last_modified, is_valid_frame_name, is_valid_point_name,
+        liveness, site_home, with_site, Duration, Instant, StatusCode, TokenBucket,
     };
 
     /// The real shape the ingestor publishes: a four-corner polygon, and not in
@@ -1492,5 +1676,46 @@ mod tests {
         for name in ["", "../manifest", "Home", "a/b", "a.json", "x".repeat(33).as_str()] {
             assert!(!is_valid_point_name(name), "should reject {name:?}");
         }
+    }
+
+    #[test]
+    fn etag_matches_the_forms_a_browser_sends() {
+        let tag = "\"00ff\"";
+        assert!(etag_matches("\"00ff\"", tag));
+        assert!(etag_matches("W/\"00ff\"", tag));
+        assert!(etag_matches("\"abcd\", \"00ff\"", tag));
+        assert!(etag_matches("*", tag));
+        assert!(!etag_matches("\"abcd\"", tag));
+        assert!(!etag_matches("", tag));
+    }
+
+    #[test]
+    fn only_pages_and_the_crawler_files_are_templated() {
+        for path in ["/", "/index.html", "/forecast.html", "/robots.txt", "/sitemap.xml"] {
+            assert!(is_templated_path(path), "{path}");
+        }
+        for path in ["/style.css", "/js/site.js", "/og.png", "/vendor/maplibre/maplibre-gl.js", "/x/robots.txt"] {
+            assert!(!is_templated_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_as_new_as_its_file_or_the_process_whichever_is_later() {
+        use std::time::UNIX_EPOCH;
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        // 2026-12-13 20:35:45 UTC, and an hour later.
+        let file = "Sun, 13 Dec 2026 20:35:45 GMT";
+        let file_time = at(1_797_194_145);
+        assert_eq!(http_date(file_time), file);
+
+        assert_eq!(page_last_modified(Some(file), at(1_797_197_745)), at(1_797_197_745));
+        assert_eq!(page_last_modified(Some(file), at(1_700_000_000)), file_time);
+        assert_eq!(page_last_modified(Some("junk"), at(1_700_000_000)), at(1_700_000_000));
+        assert_eq!(page_last_modified(None, at(1_700_000_000)), at(1_700_000_000));
+
+        assert!(not_modified_since(file, file_time));
+        assert!(not_modified_since("Sun, 13 Dec 2026 21:00:00 GMT", file_time));
+        assert!(!not_modified_since("Sun, 13 Dec 2026 20:35:44 GMT", file_time));
+        assert!(!not_modified_since("yesterday", file_time));
     }
 }

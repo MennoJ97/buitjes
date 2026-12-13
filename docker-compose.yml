@@ -114,6 +114,12 @@ services:
       # host, minus any www.
       SITE_HOME_URL: ${SITE_HOME_URL:-}
       SITE_HOME_LABEL: ${SITE_HOME_LABEL:-}
+      # This deployment's own address, written into the pages' canonical and
+      # link-preview tags; and the analytics tag, which needs it. Unset leaves
+      # those tags out. See .env.example.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      UMAMI_WEBSITE_ID: ${UMAMI_WEBSITE_ID:-}
+      UMAMI_SCRIPT_URL: ${UMAMI_SCRIPT_URL:-}
     volumes:
       # Read-only: the ingestor owns this directory, the server only serves it.
       - frames:/data:ro

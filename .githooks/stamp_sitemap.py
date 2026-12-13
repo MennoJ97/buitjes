@@ -31,7 +31,9 @@ def git(*args: str) -> str:
 
 
 def page_for(loc: str) -> str:
-    path = urlparse(loc).path
+    # The <loc>s start with the server's {{PUBLIC_URL}} placeholder rather
+    # than a host (see backend/src/page.rs); the path after it is the page.
+    path = urlparse(loc.replace('{{PUBLIC_URL}}', '', 1)).path
     return 'frontend/index.html' if path in ('', '/') else 'frontend' + path
 
 

@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Listed in robots.txt. The map page and the accuracy page: forecast.html is
      noindex. <lastmod> is each page's last commit date, written at commit time
-     by .githooks/stamp_sitemap.py: never type one in by hand. -->
+     by .githooks/stamp_sitemap.py: never type one in by hand. The server fills
+     in PUBLIC_URL (see backend/src/page.rs); with it unset the list goes out
+     empty, since a sitemap can only name absolute URLs. -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://buitjes.mhjansen.nl/</loc><lastmod>2026-11-17</lastmod></url>
-  <url><loc>https://buitjes.mhjansen.nl/accuracy.html</loc><lastmod>2026-12-10</lastmod></url>
+  <!--#if PUBLIC_URL-->
+  <url><loc>{{PUBLIC_URL}}/</loc><lastmod>2026-12-13</lastmod></url>
+  <url><loc>{{PUBLIC_URL}}/accuracy.html</loc><lastmod>2026-12-13</lastmod></url>
+  <!--#endif-->
 </urlset>
