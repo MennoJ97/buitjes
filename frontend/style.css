@@ -414,6 +414,23 @@ button { font: inherit; }
 /* The name is the page's <h1> (index.html); drop the heading's own size and
    margins so it sets exactly like the rest of the line. */
 .brand-name { margin: 0; font: inherit; letter-spacing: inherit; }
+/* The bar must never be wider than the screen. A phone sizes its layout
+   viewport to the widest thing on the page, so a topbar a few pixels too wide
+   zooms the whole page out and #map (100% of the body) stops short, leaving a
+   bare column down the right of the radar. The round buttons cannot shrink, so
+   the name gives way instead: min-width 0 lets the flex item go below its text
+   width, and the ellipsis says it did. The padding pulled back by the negative
+   margins keeps the 12px glow inside the clipped box. Only reached on a phone
+   with the Fallback badge up -- see the 480px rule below. The forecast and
+   accuracy pages share .brand but not this bar, and fit on their own. */
+.topbar .brand { min-width: 0; }
+.topbar .brand-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 12px;
+    margin: -12px;
+}
 /* Classes, not style="" attributes: the CSP here is style-src 'self', which
    blocks inline styles, and the two lighter streaks silently lost their colour. */
 .brand-mark .rain-1 { stroke: var(--rain-1); }
@@ -1237,6 +1254,14 @@ body.map-light { --panel: var(--panel-over-light-map); }
     .ref-time-label { display: none; }
     .topbar { top: 12px; left: 12px; right: 12px; }
     .popover--info { width: min(320px, calc(100vw - 24px)); }
+}
+
+/* The full bar -- "mhjansen.nl / buitjes", the time and four round buttons --
+   needs about 440px, more than any phone held upright. The way home goes first:
+   it is the quietest part of the line, the name and every control stay, and
+   without it the bar fits a 375px phone with room for the stale dot. */
+@media (max-width: 480px) {
+    .topbar .brand-home { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
